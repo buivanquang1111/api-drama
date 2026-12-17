@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>api-drama Admin</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2129; --muted:#6b7280; --line:#e5e7eb; --accent:#f38020; --danger:#dc2626; --ok:#16a34a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#181b21; --text:#e8eaed; --muted:#9aa0a6; --line:#2a2e36; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  main { display:grid; grid-template-columns: 320px 1fr; gap:16px; padding:16px; max-width:1280px; margin:0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card + .card { margin-top:16px; }
+  .card h2 { font-size:14px; margin:0 0 10px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 3px; }
+  label.inline { display:inline-flex; align-items:center; gap:6px; margin:0; color:var(--text); font-size:13px; }
+  input[type=text], input[type=number], input[type=password], textarea { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--text); font:inherit; }
+  textarea { min-height:60px; resize:vertical; }
+  button { padding:7px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--text); cursor:pointer; font:inherit; white-space:nowrap; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--danger); }
+  button.small { padding:4px 8px; font-size:12px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; min-width:150px; }
+  .movie { display:flex; gap:10px; align-items:center; padding:8px; border-radius:8px; cursor:pointer; }
+  .movie:hover, .movie.active { background:color-mix(in srgb, var(--accent) 12%, transparent); }
+  .movie img, .ph { width:40px; height:56px; object-fit:cover; border-radius:4px; background:var(--line); flex:none; }
+  .muted { color:var(--muted); font-size:12px; }
+  .tag { display:inline-block; padding:1px 7px; margin:2px 4px 0 0; border-radius:10px; background:var(--line, #e5e7eb); font-size:11px; }
+  .table-wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  .fname { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .st-ok { color:var(--ok); } .st-err { color:var(--danger); }
+  .progress { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:10px; }
+  .progress > div { height:100%; width:0; background:var(--accent); transition:width .1s; }
+  .hidden { display:none !important; }
+  a { color:var(--accent); }
+  code { font-size:12px; }
+  .edit-row td { background:color-mix(in srgb, var(--accent) 6%, transparent); }
+  .sub { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin:2px 4px 0 0; border-radius:10px; background:var(--line); font-size:11px; white-space:nowrap; }
+  .sub.new { background:color-mix(in srgb, var(--accent) 25%, transparent); }
+  .sub button { padding:0 3px; border:0; background:transparent; color:var(--danger); font-size:11px; line-height:1; }
+  .poster-prev { width:60px; height:84px; object-fit:cover; border-radius:6px; background:var(--line); }
+</style>
+</head>
+<body>
+<header>
+  <h1>api-drama Admin</h1>
+  <input id="token" type="password" placeholder="ADMIN_TOKEN" style="max-width:220px">
+  <button id="saveToken">Đăng nhập</button>
+  <span id="authState" class="muted"></span>
+</header>
+
+<main>
+  <!-- ============ CỘT TRÁI ============ -->
+  <section>
+    <div class="card">
+      <h2>Upload phim từ thư mục</h2>
+      <div class="muted">
+        Chọn thư mục của 1 bộ phim. Số tập lấy từ số trong tên file video (<code>ep_01.mp4</code>, <code>tap 5.mp4</code>, <code>05.mp4</code>).
+        Ảnh <code>poster.jpg</code> dùng làm poster.
+        Chọn lại thư mục bất kỳ lúc nào: chỉ upload tập còn thiếu.<br>
+        Phụ đề <code>.srt</code>/<code>.vtt</code>: đặt cạnh video với mã ngôn ngữ trước đuôi file
+        (<code>Tap 01.vi-VN.srt</code>, <code>Tap 01.en.vtt</code>), hoặc để trong thư mục con mang tên mã ngôn ngữ
+        (<code>vi-VN/Tap 01.srt</code>). Chỉ có phụ đề, không có video cũng được: phụ đề gắn vào tập đã có trên server.
+      </div>
+      <div class="row" style="margin-top:10px"><input id="folderInput" type="file" webkitdirectory multiple></div>
+    </div>
+
+    <div class="card">
+      <h2>Nhập phim từ Boy Love</h2>
+      <div class="muted">Không upload lại: phim dùng chung file đang có bên Boy Love. Nhập lại id đã nhập = đồng bộ tập và phụ đề mới.</div>
+      <form id="importForm" class="row" style="margin-top:8px">
+        <input name="ids" type="text" class="grow" placeholder="id bên Boy Love, vd 54 hoặc 54, 12" required>
+        <button class="primary" type="submit">Nhập</button>
+      </form>
+      <div id="importMsg" class="muted" style="margin-top:6px"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h2 style="margin:0">Danh sách phim</h2><button id="reload" class="small">Tải lại</button></div>
+      <div id="movies" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Tạo phim trống</h2>
+      <form id="movieForm">
+        <label>Tên phim *</label><input name="title" type="text" required>
+        <label>Tag (cách nhau bằng dấu phẩy)</label><input name="tags" type="text" placeholder="Ngôn tình, Tổng tài, Báo thù">
+        <label>Mô tả</label><textarea name="description"></textarea>
+        <label>Poster (jpg/png/webp)</label><input name="poster" type="file" accept="image/*">
+        <div class="row" style="margin-top:10px"><button class="primary" type="submit">Tạo phim</button></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ CỘT PHẢI ============ -->
+  <section>
+    <!-- Xem trước upload thư mục -->
+    <div id="folderPanel" class="card hidden" style="margin-bottom:16px">
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div class="row" style="align-items:flex-start">
+          <img id="fpPoster" class="poster-prev hidden" alt="">
+          <div>
+            <h2 id="fpTitle" style="margin:0"></h2>
+            <div id="fpSub" class="muted"></div>
+          </div>
+        </div>
+        <button id="fpClose" class="small">Đóng</button>
+      </div>
+
+      <div id="fpNewInfo" class="hidden">
+        <div class="row">
+          <div class="grow"><label>Tên phim *</label><input id="fpName" type="text"></div>
+          <div class="grow"><label>Tag (cách nhau bằng dấu phẩy)</label><input id="fpTags" type="text" placeholder="Ngôn tình, Tổng tài, Báo thù"></div>
+        </div>
+        <label>Mô tả</label><textarea id="fpDesc"></textarea>
+      </div>
+
+      <div id="fpSummary" style="margin-top:10px"></div>
+      <div class="row" style="margin-top:8px">
+        <label class="inline"><input type="checkbox" id="fpReplaceAll"> Ghi đè video và phụ đề đã có trên server bằng file trong thư mục</label>
+      </div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>Tập</th><th>File video</th><th>Phụ đề</th><th>Trên server</th><th>Việc sẽ làm</th><th>Kết quả</th></tr></thead>
+          <tbody id="fpRows"></tbody>
+        </table>
+      </div>
+      <div id="fpExtra" class="muted" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:10px"><button id="fpRun" class="primary">Upload</button><span id="fpMsg" class="muted"></span></div>
+      <div class="progress"><div id="fpProg"></div></div>
+    </div>
+
+    <div id="empty" class="card muted">Chọn thư mục phim để upload, hoặc chọn một phim bên trái để xem các tập.</div>
+
+    <!-- Chi tiết phim -->
+    <div id="detail" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div class="row">
+            <img id="dPoster" class="poster-prev hidden" alt="">
+            <div>
+              <h2 id="dTitle" style="margin:0"></h2>
+              <div id="dSub" class="muted"></div><div id="dTags"></div>
+            </div>
+          </div>
+          <div class="row">
+            <a id="dJson" target="_blank">Xem JSON</a>
+            <button class="small" id="dAddFolderBtn" type="button">Thêm video / phụ đề từ thư mục</button>
+            <input id="dFolder" type="file" webkitdirectory multiple class="hidden">
+            <button id="dSync" class="small hidden" type="button">Đồng bộ từ Boy Love</button>
+            <button id="dEdit" class="small">Sửa phim</button>
+            <button id="dDelete" class="small danger">Xoá phim</button>
+          </div>
+        </div>
+        <form id="movieEdit" class="hidden" style="margin-top:10px">
+          <div class="row">
+            <div class="grow"><label>Tên phim *</label><input name="title" type="text" required></div>
+            <div class="grow"><label>Tag (cách nhau bằng dấu phẩy)</label><input name="tags" type="text" placeholder="Ngôn tình, Tổng tài, Báo thù"></div>
+          </div>
+          <label>Mô tả</label><textarea name="description"></textarea>
+          <label>Đổi poster</label><input name="poster" type="file" accept="image/*">
+          <div class="row" style="margin-top:10px"><button class="primary" type="submit">Lưu</button><button type="button" id="dEditCancel">Huỷ</button></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Các tập (<span id="epCount">0</span>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Tập</th><th>Thời lượng</th><th>Video</th><th>Phụ đề</th><th></th></tr></thead>
+            <tbody id="episodes"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s, root = document) => root.querySelector(s);
+let TOKEN = "";
+try { TOKEN = localStorage.getItem("admin_token") || ""; } catch {}
+$("#token").value = TOKEN;
+
+let current = null;        // id phim đang mở
+let currentMovie = null;
+let currentEps = [];
+let plan = null;           // kế hoạch upload thư mục đang xem trước
+
+// ------------------------------------------------------------------ API helpers
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), authorization: "Bearer " + TOKEN } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+/** GET API public kèm ADMIN_TOKEN — để vẫn đọc được khi server bật REQUIRE_APP_AUTH = "true" */
+async function authGet(path) {
+  const res = await fetch(path, { headers: { authorization: "Bearer " + TOKEN } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+/** Upload multipart có tiến trình */
+function upload(method, path, formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path);
+    xhr.setRequestHeader("authorization", "Bearer " + TOKEN);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      xhr.status < 300 ? resolve(data) : reject(new Error(data.error || xhr.statusText || ("HTTP " + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error("Lỗi mạng"));
+    xhr.send(formData);
+  });
+}
+
+// ------------------------------------------------------------------ utils
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c])); }
+function fmtDur(s) { if (s == null || s === "") return ""; s = Math.round(Number(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+function stem(name) { return name.replace(/\.[^.]+$/, ""); }
+function lastNumber(name) { const m = stem(name).match(/\d+/g); return m ? Number(m[m.length - 1]) : null; }
+function isVideo(f) { return f.type.startsWith("video/") || /\.(mp4|m4v|mov|webm)$/i.test(f.name); }
+function isImage(f) { return f.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(f.name); }
+const isPoster = (f) => /^(poster|cover|bia)$/i.test(stem(f.name));
+const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+/** Bỏ dấu tiếng Việt, chữ thường — để so tên phim. */
+const plain = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase().trim();
+
+const isSub = (f) => /\.(srt|vtt)$/i.test(f.name);
+const subExt = (f) => f.name.slice(-3).toLowerCase();
+/** "vi-vn" => "vi-VN", "zh_hans" => "zh-Hans". Sai dạng => null (giống server). */
+function normLang(v) {
+  const s = String(v ?? "").trim().replace(/_/g, "-");
+  if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(s)) return null;
+  return s.split("-").map((p, i) => i === 0 ? p.toLowerCase() : p.length === 4 ? p[0].toUpperCase() + p.slice(1).toLowerCase() : p.length <= 3 ? p.toUpperCase() : p).join("-");
+}
+/** Mã ngôn ngữ có thật không (để "Tap 01 end.srt" không bị hiểu là ngôn ngữ "end"). */
+function knownLang(code) {
+  try { return !!new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(code.split("-")[0]); } catch { return true; }
+}
+/**
+ * Lấy mã ngôn ngữ ở cuối tên file phụ đề. Trả về { lang, base } (base = phần tên còn lại) hoặc null.
+ *  "Tap 01.vi-VN.srt" => vi-VN (dấu chấm: luôn nhận)
+ *  "ep_01_en.srt", "Tap 01 - th.vtt" => en / th (gạch dưới, gạch ngang, khoảng trắng: chỉ nhận mã có thật)
+ */
+function splitLang(name) {
+  const s = stem(name);
+  let m = s.match(/^(.*\d.*)\.([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2})$/);
+  if (m && normLang(m[2])) return { lang: normLang(m[2]), base: m[1] };
+  m = s.match(/^(.*\d.*?)[\s._-]+([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2})$/);
+  if (m && normLang(m[2]) && knownLang(normLang(m[2]))) return { lang: normLang(m[2]), base: m[1] };
+  return null;
+}
+const langFromName = (name) => splitLang(name)?.lang || null;
+
+/**
+ * Tìm file phụ đề trong thư mục phim (cả thư mục con mang tên mã ngôn ngữ).
+ * Trả về { byEp: Map<số tập, Map<lang, {srt, vtt}>>, unmatched: [file] }.
+ */
+function scanSubtitles(allFiles) {
+  const files = [...allFiles].filter((f) => !f.name.startsWith(".") && isSub(f));
+  const byEp = new Map(), unmatched = [];
+  if (!files.length) return { byEp, unmatched };
+  const parts = (f) => (f.webkitRelativePath || f.name).split("/");
+  // webkitRelativePath = "<thư mục phim>/<file>" => file nằm ngay trong thư mục phim có 2 phần
+  const top = files.some((f) => f.webkitRelativePath) ? 2 : 1;
+  for (const f of files) {
+    const p = parts(f);
+    let lang = null, base = stem(f.name);
+    if (p.length === top + 1 && knownLang(normLang(p[p.length - 2]) || "zz") && normLang(p[p.length - 2])) {
+      lang = normLang(p[p.length - 2]);                      // vi-VN/Tap 01.srt
+      const inner = splitLang(f.name); if (inner && inner.lang === lang) base = inner.base;
+    } else if (p.length === top) {
+      const sl = splitLang(f.name);                           // Tap 01.vi-VN.srt
+      if (sl) { lang = sl.lang; base = sl.base; }
+    }
+    const ep = lang ? lastNumber(base + ".x") : null;
+    if (!lang || ep == null || ep < 1) { unmatched.push(f); continue; }
+    if (!byEp.has(ep)) byEp.set(ep, new Map());
+    const m = byEp.get(ep);
+    if (!m.has(lang)) m.set(lang, { srt: null, vtt: null });
+    const slot = m.get(lang), ext = subExt(f);
+    if (!slot[ext] || f.name.length < slot[ext].name.length) slot[ext] = f;   // trùng: giữ tên ngắn hơn
+  }
+  return { byEp, unmatched };
+}
+
+/** Bỏ file ẩn (.DS_Store...) và file nằm trong thư mục con. */
+function topLevelFiles(fileList) {
+  const files = [...fileList].filter((f) => !f.name.startsWith("."));
+  if (!files.length) return [];
+  const depth = (f) => (f.webkitRelativePath || f.name).split("/").length;
+  const min = Math.min(...files.map(depth));
+  return files.filter((f) => depth(f) === min);
+}
+function folderName(fileList) {
+  const p = [...fileList][0]?.webkitRelativePath || "";
+  return p.includes("/") ? p.split("/")[0] : "";
+}
+
+/** Đọc thời lượng video (giây) ngay trên trình duyệt. Không đọc được => null, không bao giờ throw. */
+function probeDuration(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    let done = false;
+    const finish = (duration) => { if (done) return; done = true; clearTimeout(timer); URL.revokeObjectURL(url); v.removeAttribute("src"); v.load(); resolve(duration); };
+    const timer = setTimeout(() => finish(null), 20000);
+    v.preload = "metadata";
+    v.onerror = () => finish(null);
+    v.onloadedmetadata = () => finish(Number.isFinite(v.duration) ? Math.round(v.duration) : null);
+    v.src = url;
+  });
+}
+
+// ------------------------------------------------------------------ auth
+$("#saveToken").onclick = async () => {
+  TOKEN = $("#token").value.trim();
+  try { localStorage.setItem("admin_token", TOKEN); } catch {}
+  try { await api("/api/admin/ping"); $("#authState").textContent = "✓ Đã đăng nhập"; loadMovies(); }
+  catch (e) { $("#authState").textContent = "✗ " + e.message; }
+};
+
+// ------------------------------------------------------------------ danh sách phim
+function tagHtml(tags) {
+  return (tags || []).length ? `<div>${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : "";
+}
+
+async function loadMovies() {
+  let data;
+  try { data = await authGet("/api/movies?limit=100"); }
+  catch (e) { $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
+  $("#movies").innerHTML = (data.movies || []).map((m) => `
+    <div class="movie ${current === m.id ? "active" : ""}" data-id="${m.id}">
+      ${m.poster ? `<img src="${esc(m.poster)}" loading="lazy" alt="">` : `<div class="ph"></div>`}
+      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source === "boylove" ? ` · Boy Love #${m.source_id}` : ""}</div>${tagHtml(m.tags)}</div>
+    </div>`).join("") || `<div class="muted">Chưa có phim nào.</div>`;
+  document.querySelectorAll(".movie").forEach((el) => el.onclick = () => openMovie(Number(el.dataset.id)));
+}
+$("#reload").onclick = loadMovies;
+
+// "Xem JSON": link thường không gửi được token => tải kèm token rồi mở bản JSON trong tab mới
+$("#dJson").onclick = async (ev) => {
+  ev.preventDefault();
+  if (!current) return;
+  try {
+    const data = await authGet("/api/movies/" + current);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    window.open(URL.createObjectURL(blob), "_blank");
+  } catch (e) { alert(e.message); }
+};
+
+async function openMovie(id) {
+  current = id;
+  let data;
+  try { data = await authGet("/api/movies/" + id); }
+  catch (e) { alert(e.message); return; }
+  currentMovie = data.movie;
+  currentEps = data.episodes;
+  $("#empty").classList.add("hidden");
+  $("#detail").classList.remove("hidden");
+  $("#movieEdit").classList.add("hidden");
+  $("#dTitle").textContent = data.movie.title;
+  const missing = currentEps.filter((e) => !e.video_url).length;
+  $("#dTags").innerHTML = tagHtml(data.movie.tags);
+  $("#dSync").classList.toggle("hidden", data.movie.source !== "boylove");
+  $("#dSub").textContent = [`${currentEps.length} tập`, data.movie.source === "boylove" ? `liên kết Boy Love #${data.movie.source_id}` : "", missing ? `${missing} tập chưa có video` : ""].filter(Boolean).join(" · ");
+  $("#dPoster").classList.toggle("hidden", !data.movie.poster);
+  if (data.movie.poster) $("#dPoster").src = data.movie.poster;
+  $("#dJson").href = "#";
+  renderEpisodes();
+  loadMovies();
+}
+
+// ------------------------------------------------------------------ tạo / sửa / xoá phim
+$("#movieForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const btn = ev.target.querySelector("button"); btn.disabled = true;
+  try {
+    const data = await upload("POST", "/api/admin/movies", new FormData(ev.target));
+    ev.target.reset();
+    await openMovie(data.movie.id);
+  } catch (e) { alert(e.message); }
+  btn.disabled = false;
+};
+
+$("#dEdit").onclick = () => {
+  const f = $("#movieEdit");
+  f.title.value = currentMovie.title || "";
+  f.tags.value = (currentMovie.tags || []).join(", ");
+  f.description.value = currentMovie.description || "";
+  f.poster.value = "";
+  f.classList.remove("hidden");
+};
+$("#dEditCancel").onclick = () => $("#movieEdit").classList.add("hidden");
+$("#movieEdit").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, fd = new FormData();
+  fd.append("title", f.title.value); fd.append("tags", f.tags.value); fd.append("description", f.description.value);
+  if (f.poster.files[0]) fd.append("poster", f.poster.files[0]);
+  try { await upload("PATCH", "/api/admin/movies/" + current, fd); await openMovie(current); }
+  catch (e) { alert(e.message); }
+};
+
+$("#dDelete").onclick = async () => {
+  if (!current) return;
+  const ask = currentMovie.source === "boylove"
+    ? "Xoá phim liên kết này? File bên Boy Love không bị xoá; chỉ xoá dữ liệu và file đã upload riêng ở server này."
+    : "Xoá phim này cùng TOÀN BỘ tập và file video?";
+  if (!confirm(ask)) return;
+  try {
+    await api("/api/admin/movies/" + current, { method: "DELETE" });
+    current = null;
+    $("#detail").classList.add("hidden"); $("#empty").classList.remove("hidden");
+    loadMovies();
+  } catch (e) { alert(e.message); }
+};
+
+// ------------------------------------------------------------------ nhập phim từ Boy Love
+const importOne = (id) => api("/api/admin/import/boylove/" + id, { method: "POST" });
+const importText = (r) => `✓ ${r.title}: ${r.created ? "đã nhập" : "đã đồng bộ"} ${r.episodes} tập`
+  + (!r.created && r.added ? `, thêm ${r.added}` : "") + (r.removed ? `, xoá ${r.removed}` : "");
+
+$("#importForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const ids = [...new Set(ev.target.ids.value.split(/[\s,;]+/).filter(Boolean))];
+  if (!ids.length || ids.some((x) => !/^\d+$/.test(x))) { alert("Nhập id là số, vd 54 hoặc 54, 12"); return; }
+  const btn = ev.target.querySelector("button"); btn.disabled = true;
+  const lines = [];
+  let last = null;
+  for (const id of ids) {
+    $("#importMsg").innerHTML = [...lines, `Đang nhập phim ${esc(id)}...`].join("<br>");
+    try { const r = await importOne(id); last = r.movie_id; lines.push(esc(importText(r))); }
+    catch (e) { lines.push(`<span class="st-err">✗ ${esc(id)}: ${esc(e.message)}</span>`); }
+  }
+  $("#importMsg").innerHTML = lines.join("<br>");
+  btn.disabled = false;
+  if (last) await openMovie(last);
+};
+
+$("#dSync").onclick = async (ev) => {
+  const btn = ev.target; btn.disabled = true;
+  try { const r = await importOne(currentMovie.source_id); await openMovie(current); alert(importText(r)); }
+  catch (e) { alert(e.message); }
+  btn.disabled = false;
+};
+
+// ------------------------------------------------------------------ danh sách tập
+function renderEpisodes() {
+  $("#epCount").textContent = currentEps.length;
+  $("#episodes").innerHTML = currentEps.map((e) => `
+    <tr data-id="${e.id}">
+      <td>${e.ep_number}</td>
+      <td>${fmtDur(e.duration)}</td>
+      <td>${e.video_url ? `<a href="${esc(e.video_url)}" target="_blank">Mở</a>` : `<span class="st-err">Chưa có video</span>`}</td>
+      <td>${(e.subtitles || []).map((s) => `<span class="sub" title="${esc(s.display_name)}${s.type === "original" ? " (gốc)" : ""}">${esc(s.language)}${s.type === "original" ? "*" : ""}
+        ${s.srt ? `<a href="${esc(s.srt)}" target="_blank">srt</a>` : ""}${s.vtt ? ` <a href="${esc(s.vtt)}" target="_blank">vtt</a>` : ""}
+        <button title="Xoá phụ đề ${esc(s.language)}" data-subdel="${e.id}|${esc(s.language)}">×</button></span>`).join("") || `<span class="muted">—</span>`}</td>
+      <td><div class="row"><button class="small" data-edit="${e.id}">Sửa</button><button class="small danger" data-del="${e.id}">Xoá</button></div></td>
+    </tr>`).join("") || `<tr><td colspan="5" class="muted">Chưa có tập nào.</td></tr>`;
+  document.querySelectorAll("[data-subdel]").forEach((b) => b.onclick = async () => {
+    const [epId, lang] = b.dataset.subdel.split("|");
+    if (!confirm(`Xoá phụ đề ${lang} của tập này?`)) return;
+    try { await api(`/api/admin/episodes/${epId}/subtitles/${encodeURIComponent(lang)}`, { method: "DELETE" }); openMovie(current); }
+    catch (e) { alert(e.message); }
+  });
+  document.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Xoá tập này?")) return;
+    try { await api("/api/admin/episodes/" + b.dataset.del, { method: "DELETE" }); openMovie(current); }
+    catch (e) { alert(e.message); }
+  });
+  document.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => openEdit(Number(b.dataset.edit)));
+}
+
+function openEdit(id) {
+  document.querySelectorAll(".edit-row").forEach((r) => r.remove());
+  const ep = currentEps.find((e) => e.id === id);
+  const tr = document.querySelector(`#episodes tr[data-id="${id}"]`);
+  const row = document.createElement("tr");
+  row.className = "edit-row";
+  row.innerHTML = `<td colspan="5">
+    <div class="row">
+      <div style="width:90px"><label>Tập số</label><input data-f="ep_number" type="number" min="1" value="${ep.ep_number}"></div>
+      <div style="width:130px"><label>Thời lượng (giây)</label><input data-f="duration" type="number" min="0" value="${ep.duration ?? ""}"></div>
+      <div class="grow"><label>Thay video</label><input data-f="video" type="file" accept="video/*"></div>
+    </div>
+    <div class="row" style="margin-top:8px"><button class="primary small" data-save>Lưu</button><button class="small" data-cancel>Huỷ</button><span class="muted" data-msg></span></div>
+    <div class="row" style="margin-top:12px;align-items:flex-end">
+      <div style="width:110px"><label>Mã ngôn ngữ</label><input data-s="lang" type="text" placeholder="vi-VN"></div>
+      <div style="width:140px"><label>Tên hiển thị (tuỳ chọn)</label><input data-s="name" type="text" placeholder="Tiếng Việt"></div>
+      <div style="width:110px"><label>Loại</label><select data-s="type"><option value="normal">Bản dịch</option><option value="original">Gốc</option></select></div>
+      <div class="grow"><label>File .srt</label><input data-s="srt" type="file" accept=".srt"></div>
+      <div class="grow"><label>File .vtt</label><input data-s="vtt" type="file" accept=".vtt"></div>
+      <button class="small" data-subsave>Lưu phụ đề</button>
+    </div>
+    <div class="muted">Mã ngôn ngữ đã có thì file mới sẽ thay file cũ; chỉ chọn srt hoặc vtt thì file còn lại giữ nguyên.</div>
+  </td>`;
+  tr.after(row);
+  const get = (f) => row.querySelector(`[data-f="${f}"]`);
+  get("video").onchange = async () => {
+    const f = get("video").files[0]; if (!f) return;
+    const duration = await probeDuration(f);
+    if (duration != null) get("duration").value = duration;
+  };
+  row.querySelector("[data-cancel]").onclick = () => row.remove();
+  const gs = (f) => row.querySelector(`[data-s="${f}"]`);
+  // chọn file phụ đề tên kiểu "Tap 01.vi-VN.srt" => tự điền mã ngôn ngữ
+  for (const f of ["srt", "vtt"]) gs(f).onchange = () => {
+    const file = gs(f).files[0];
+    const lang = file && langFromName(file.name);
+    if (lang && !gs("lang").value) gs("lang").value = lang;
+  };
+  row.querySelector("[data-subsave]").onclick = async (ev) => {
+    const lang = normLang(gs("lang").value);
+    if (!lang) { alert("Nhập mã ngôn ngữ hợp lệ, vd vi-VN, en-US, th"); return; }
+    if (!gs("srt").files[0] && !gs("vtt").files[0]) { alert("Chọn file .srt hoặc .vtt"); return; }
+    const btn = ev.target; btn.disabled = true;
+    const fd = new FormData();
+    if (gs("srt").files[0]) fd.append("srt", gs("srt").files[0]);
+    if (gs("vtt").files[0]) fd.append("vtt", gs("vtt").files[0]);
+    if (gs("name").value.trim()) fd.append("display_name", gs("name").value.trim());
+    fd.append("type", gs("type").value);
+    try { await upload("PUT", `/api/admin/episodes/${id}/subtitles/${encodeURIComponent(lang)}`, fd); await openMovie(current); }
+    catch (e) { alert(e.message); btn.disabled = false; }
+  };
+  row.querySelector("[data-save]").onclick = async (ev) => {
+    const btn = ev.target; btn.disabled = true;
+    const fd = new FormData();
+    const n = Number(get("ep_number").value);
+    if (n && n !== ep.ep_number) fd.append("ep_number", n);
+    fd.append("duration", get("duration").value);
+    if (get("video").files[0]) fd.append("video", get("video").files[0]);
+    try {
+      await upload("PATCH", "/api/admin/episodes/" + id, fd, (p) => row.querySelector("[data-msg]").textContent = Math.round(p * 100) + "%");
+      await openMovie(current);
+    } catch (e) { alert(e.message); btn.disabled = false; }
+  };
+}
+
+// ------------------------------------------------------------------ upload theo thư mục
+$("#folderInput").onchange = () => {
+  const list = $("#folderInput").files;
+  if (list.length) preparePlan(topLevelFiles(list), { name: folderName(list), all: [...list] }).catch((e) => alert(e.message));
+};
+$("#dAddFolderBtn").onclick = () => $("#dFolder").click();
+$("#dFolder").onchange = () => {
+  const list = $("#dFolder").files;
+  if (list.length && current) preparePlan(topLevelFiles(list), { movieId: current, name: folderName(list), all: [...list] }).catch((e) => alert(e.message));
+};
+$("#fpClose").onclick = () => { $("#folderPanel").classList.add("hidden"); plan = null; $("#folderInput").value = ""; $("#dFolder").value = ""; };
+$("#fpReplaceAll").onchange = () => plan && renderPlan();
+$("#fpName").oninput = () => plan && !plan.movie && renderPlan();
+
+/**
+ * Ghép file trong thư mục thành danh sách tập:
+ * - Số tập = số cuối cùng trong tên file video.
+ * - poster.jpg = poster phim.
+ */
+function scanFolder(files, allFiles) {
+  const videos = files.filter(isVideo).sort((a, b) => natural.compare(a.name, b.name));
+
+  const byEp = new Map(), noNumber = [], duplicates = [];
+  // trùng số tập: giữ file tên ngắn nhất (thường là bản gốc, không phải "... (copy)")
+  const ordered = [...videos].sort((a, b) => a.name.length - b.name.length || natural.compare(a.name, b.name));
+  for (const f of ordered) {
+    const ep = lastNumber(f.name);
+    if (ep == null || ep < 1) { noNumber.push(f); continue; }
+    if (byEp.has(ep)) { duplicates.push(f); continue; }
+    byEp.set(ep, { ep, video: f });
+  }
+  // phụ đề: gắn vào tập có video, hoặc tạo dòng riêng (chỉ có phụ đề) cho tập đã có trên server
+  const subs = scanSubtitles(allFiles || files);
+  for (const r of byEp.values()) r.subs = subs.byEp.get(r.ep) || new Map();
+  for (const [ep, m] of subs.byEp) if (!byEp.has(ep)) byEp.set(ep, { ep, video: null, subs: m });
+  return {
+    rows: [...byEp.values()].sort((a, b) => a.ep - b.ep),
+    poster: files.find((f) => isImage(f) && isPoster(f)) || null,
+    noNumber, duplicates, subUnmatched: subs.unmatched,
+  };
+}
+
+async function preparePlan(files, { name, movieId, afterUpload, all }) {
+  const scan = scanFolder(files, all);
+  if (!scan.rows.length && !scan.noNumber.length) { alert("Thư mục không có video hoặc phụ đề nào"); return; }
+
+  // tìm phim trên server: theo id (phim đang mở) hoặc theo tên thư mục
+  let id = movieId || null;
+  if (!id) {
+    const index = await authGet("/api/movies/index");
+    const found = (index.movies || []).find((m) => plain(m.title) === plain(name));
+    if (found) id = found.id;
+  }
+  let movie = null;
+  const serverEps = new Map();
+  if (id) {
+    const d = await authGet("/api/movies/" + id);
+    movie = d.movie;
+    for (const e of d.episodes) serverEps.set(e.ep_number, e);
+  }
+  plan = { files, all: all || files, scan, movie, serverEps, afterUpload: !!afterUpload, folder: name || "", rows: scan.rows.map((r) => ({ ...r, replace: false, status: "" })) };
+
+  $("#fpName").value = movie ? movie.title : (name || "");
+  $("#fpTags").value = ""; $("#fpDesc").value = ""; $("#fpMsg").textContent = "";
+  $("#folderPanel").classList.remove("hidden");
+  renderPlan();
+  $("#folderPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function rowPlan(r) {
+  const s = plan.serverEps.get(r.ep);
+  const replace = $("#fpReplaceAll").checked || r.replace;
+  const video = !!r.video && (!s || !s.video_url || replace);
+  // tập chưa có trên server và thư mục không có video => không có chỗ gắn phụ đề
+  const subsBlocked = !r.video && !s;
+  const serverSubs = new Map((s?.subtitles || []).map((x) => [x.language, x]));
+  const subs = [];   // [{ lang, srt?: File, vtt?: File }] cần upload
+  if (!subsBlocked) for (const [lang, f] of [...r.subs].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const ss = serverSubs.get(lang);
+    const up = { lang };
+    if (f.srt && (replace || !ss || !ss.srt)) up.srt = f.srt;
+    if (f.vtt && (replace || !ss || !ss.vtt)) up.vtt = f.vtt;
+    if (up.srt || up.vtt) subs.push(up);
+  }
+  return { s, video, subs, subsBlocked, needs: video || subs.length > 0 };
+}
+function subsCell(r) {
+  return [...r.subs].sort((a, b) => a[0].localeCompare(b[0])).map(([lang, f]) => `<span class="sub" title="${esc([f.srt?.name, f.vtt?.name].filter(Boolean).join(", "))}">${esc(lang)} ${[f.srt && "srt", f.vtt && "vtt"].filter(Boolean).join("+")}</span>`).join("") || '<span class="muted">—</span>';
+}
+
+function renderPlan() {
+  const { scan, movie } = plan;
+  $("#fpNewInfo").classList.toggle("hidden", !!movie);
+  $("#fpTitle").textContent = movie ? movie.title : ($("#fpName").value || "(chưa có tên)");
+  $("#fpSub").textContent = (movie ? `Phim đã có trên server (#${movie.id}, ${movie.episode_count} tập)` : "Phim mới — sẽ được tạo khi bấm Upload")
+    + (plan.folder ? ` · thư mục: ${plan.folder}` : "");
+  const posterFile = scan.poster;
+  $("#fpPoster").classList.toggle("hidden", !posterFile && !movie?.poster);
+  if (posterFile) { if (!plan.posterUrl) plan.posterUrl = URL.createObjectURL(posterFile); $("#fpPoster").src = plan.posterUrl; }
+  else if (movie?.poster) $("#fpPoster").src = movie.poster;
+
+  let nNew = 0, nFill = 0, nReplace = 0, nSkip = 0, nSubs = 0;
+  $("#fpRows").innerHTML = plan.rows.map((r, i) => {
+    const p = rowPlan(r), s = p.s;
+    const parts = [];
+    if (r.video) {
+      if (!s) { parts.push("Tạo tập + upload"); nNew++; }
+      else if (!s.video_url) { parts.push("Upload video (đang thiếu)"); nFill++; }
+      else if (p.video) { parts.push("Ghi đè video"); nReplace++; }
+    }
+    if (p.subs.length) { parts.push(`Phụ đề: ${p.subs.map((x) => esc(x.lang)).join(", ")}`); nSubs += p.subs.length; }
+    if (p.subsBlocked) parts.push('<span class="st-err">Tập chưa có trên server, cần video để tạo tập</span>');
+    if (!parts.length) { parts.push('<span class="muted">Đã có, bỏ qua</span>'); nSkip++; }
+    const what = parts.join("<br>");
+    const subTxt = s && (s.subtitles || []).length ? `<br><span class="muted">phụ đề: ${s.subtitles.map((x) => esc(x.language)).join(", ")}</span>` : "";
+    const serverCell = (!s ? '<span class="muted">Chưa có</span>' : s.video_url ? '<span class="st-ok">Có video</span>' : '<span class="st-err">Có tập, chưa có video</span>') + subTxt;
+    const canReplace = s && (s.video_url || (s.subtitles || []).length);
+    const rep = canReplace ? ` <label class="inline muted"><input type="checkbox" data-rep="${i}" ${r.replace ? "checked" : ""}> ghi đè</label>` : "";
+    const st = r.status, cls = st.startsWith("✓") ? "st-ok" : st.startsWith("✗") ? "st-err" : "muted";
+    const vname = r.video ? r.video.name : "";
+    return `<tr><td>${r.ep}</td><td><div class="fname" title="${esc(vname)}">${r.video ? esc(vname) : '<span class="muted">(không có video)</span>'}</div></td>
+      <td>${subsCell(r)}</td><td>${serverCell}</td><td>${what}${rep}</td><td class="${cls}">${esc(st)}</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="muted">Không có video hay phụ đề nào có số tập trong tên file.</td></tr>`;
+  document.querySelectorAll("[data-rep]").forEach((cb) => cb.onchange = () => { plan.rows[Number(cb.dataset.rep)].replace = cb.checked; renderPlan(); });
+
+  $("#fpSummary").innerHTML = `Thư mục có <b>${plan.rows.length}</b> tập · tạo mới <b>${nNew}</b> · bù video <b>${nFill}</b>`
+    + (nReplace ? ` · ghi đè <b>${nReplace}</b>` : "") + (nSubs ? ` · phụ đề <b>${nSubs}</b>` : "") + ` · bỏ qua <b>${nSkip}</b>`;
+
+  const extra = [];
+  if (scan.noNumber.length) extra.push(`${scan.noNumber.length} video không có số tập trong tên, sẽ bỏ qua: ${scan.noNumber.slice(0, 6).map((f) => f.name).join(", ")}${scan.noNumber.length > 6 ? "…" : ""}`);
+  if (scan.subUnmatched.length) extra.push(`${scan.subUnmatched.length} file phụ đề không nhận ra số tập hoặc mã ngôn ngữ, sẽ bỏ qua: ${scan.subUnmatched.slice(0, 6).map((f) => f.name).join(", ")}${scan.subUnmatched.length > 6 ? "…" : ""} (đặt tên kiểu Tap 01.vi-VN.srt)`);
+  if (scan.duplicates.length) extra.push(`${scan.duplicates.length} video trùng số tập với file khác, sẽ bỏ qua: ${scan.duplicates.slice(0, 6).map((f) => f.name).join(", ")}`);
+  const missingOnServer = [...plan.serverEps.values()].filter((e) => !e.video_url && !plan.rows.some((r) => r.ep === e.ep_number)).map((e) => e.ep_number);
+  if (missingOnServer.length) extra.push(`Server còn ${missingOnServer.length} tập chưa có video mà thư mục này không có: ${missingOnServer.slice(0, 10).join(", ")}`);
+  if (posterFile && movie?.poster && !plan.afterUpload) extra.push(`Có ${posterFile.name} trong thư mục nhưng phim đã có poster — giữ poster cũ (đổi bằng nút Sửa phim)`);
+  $("#fpExtra").innerHTML = extra.map((x) => "• " + esc(x)).join("<br>");
+  $("#fpRun").disabled = !!movie && !plan.rows.some((r) => rowPlan(r).needs);
+}
+
+$("#fpRun").onclick = async () => {
+  if (!plan) return;
+  const btn = $("#fpRun"); btn.disabled = true;
+  let ok = 0, fail = 0;
+  try {
+    // 1) phim: tạo mới nếu chưa có
+    let movieId = plan.movie?.id;
+    if (!movieId) {
+      const title = $("#fpName").value.trim();
+      if (!title) { alert("Nhập tên phim"); btn.disabled = false; return; }
+      const fd = new FormData();
+      fd.append("title", title); fd.append("tags", $("#fpTags").value); fd.append("description", $("#fpDesc").value);
+      if (plan.scan.poster) fd.append("poster", plan.scan.poster);
+      $("#fpMsg").textContent = "Đang tạo phim...";
+      movieId = (await upload("POST", "/api/admin/movies", fd)).movie.id;
+    } else if (plan.scan.poster && !plan.movie.poster) {
+      const fd = new FormData(); fd.append("poster", plan.scan.poster);
+      await upload("PATCH", "/api/admin/movies/" + movieId, fd);
+    }
+    // 2) từng tập
+    const todo = plan.rows.filter((r) => rowPlan(r).needs);
+    for (let i = 0; i < todo.length; i++) {
+      const r = todo[i];
+      const p = rowPlan(r);
+      try {
+        let epId = p.s?.id;
+        if (p.video) {
+          r.status = "Đang đọc video..."; renderPlan();
+          const duration = await probeDuration(r.video);
+          const fd = new FormData();
+          if (duration != null) fd.append("duration", duration);
+          fd.append("video", r.video);
+          r.status = "Đang upload video..."; renderPlan();
+          const res = await upload("PUT", `/api/admin/movies/${movieId}/episodes/${r.ep}`, fd,
+            (x) => $("#fpProg").style.width = Math.round((i + x) / todo.length * 100) + "%");
+          epId = res.episode.id;
+        }
+        const subErr = [];
+        for (const sub of p.subs) {
+          r.status = `Đang upload phụ đề ${sub.lang}...`; renderPlan();
+          const fd = new FormData();
+          if (sub.srt) fd.append("srt", sub.srt);
+          if (sub.vtt) fd.append("vtt", sub.vtt);
+          try { await upload("PUT", `/api/admin/episodes/${epId}/subtitles/${encodeURIComponent(sub.lang)}`, fd); }
+          catch (e) { subErr.push(`${sub.lang}: ${e.message}`); }
+        }
+        if (subErr.length) throw new Error("phụ đề lỗi — " + subErr.join("; "));
+        r.status = "✓ Xong"; ok++;
+      } catch (e) { r.status = "✗ " + e.message; fail++; }
+      $("#fpProg").style.width = Math.round((i + 1) / todo.length * 100) + "%";
+      renderPlan();
+    }
+    // 3) lấy lại trạng thái server để thấy kết quả thật
+    const failed = new Map(plan.rows.filter((r) => r.status.startsWith("✗")).map((r) => [r.ep, r.status]));
+    await preparePlan(plan.files, { movieId, name: plan.folder, afterUpload: true, all: plan.all });
+    for (const r of plan.rows) if (failed.has(r.ep)) r.status = failed.get(r.ep);
+    $("#fpReplaceAll").checked = false;
+    renderPlan();
+    $("#fpMsg").textContent = fail ? `${ok} tập xong, ${fail} tập lỗi — bấm Upload để thử lại` : `✓ Đã upload ${ok} tập`;
+    await openMovie(movieId);
+  } catch (e) { $("#fpMsg").textContent = "✗ " + e.message; }
+  $("#fpProg").style.width = "0";
+  btn.disabled = false;
+  if (plan) renderPlan();
+};
+
+loadMovies();
+if (TOKEN) $("#saveToken").click();
+</script>
+</body>
+</html>

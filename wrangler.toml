@@ -1,0 +1,32 @@
+name = "api-drama"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+# Cùng 1 domain cho API và media:
+#   - R2 bucket api-drama-files giữ domain apidrama.amzshortdrama.lol (video/ảnh đi thẳng từ R2)
+#   - Worker chỉ nhận các path dưới đây. KHÔNG đổi thành "/*", nếu không file media sẽ bị Worker chặn.
+routes = [
+  { pattern = "apidrama.amzshortdrama.lol/api/*", zone_name = "amzshortdrama.lol" },
+  { pattern = "apidrama.amzshortdrama.lol/x/*", zone_name = "amzshortdrama.lol" },
+  { pattern = "apidrama.amzshortdrama.lol/admin*", zone_name = "amzshortdrama.lol" },
+]
+
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "api-drama-db"
+database_id = "6e91b8bf-6a77-48e8-9e2b-38820f9cce2e"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "api-drama-files"
+
+[vars]
+MEDIA_BASE_URL = "https://apidrama.amzshortdrama.lol"
+REQUIRE_APP_AUTH = "true"
+# Phim liên kết từ Server Drama Boy Love
+BOYLOVE_API = "https://api.amzshortdrama.lol"
+MEDIA_BASE_URL_BOYLOVE = "https://amzshortdrama.lol"

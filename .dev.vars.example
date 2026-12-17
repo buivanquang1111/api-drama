@@ -1,0 +1,8 @@
+# Copy thành .dev.vars (chỉ dùng khi chạy local, không đưa lên Git)
+ADMIN_TOKEN=doi-thanh-chuoi-dai
+APP_ENC_KEY=64_ky_tu_hex
+APP_HMAC_SECRET=chuoi_bi_mat
+# ADMIN_TOKEN của Server Drama Boy Love, chỉ dùng để đọc phim khi nhập
+BOYLOVE_ADMIN_TOKEN=
+# Local: media lấy từ chính server dev
+MEDIA_BASE_URL=
