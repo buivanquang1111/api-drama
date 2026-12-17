@@ -7,7 +7,7 @@ Cấu trúc thư mục:
     phim/
       Ten Phim A/          ← tên thư mục = tên phim
         poster.jpg         (tuỳ chọn) poster.jpg / poster.png / poster.webp
-        movie.json         (tuỳ chọn) {"description": "...", "tags": ["Ngôn tình", "Tổng tài"]} cho phim mới
+        movie.json         (tuỳ chọn) {"description": "...", "tags": ["Ngôn tình"], "apps": ["app1"]} cho phim mới
         Tap 01.mp4         ← số tập = số cuối cùng trong tên file (ep_01.mp4, 01.mp4, tap1.mp4...)
         Tap 01.vi-VN.srt   (tuỳ chọn) phụ đề: mã ngôn ngữ trước đuôi file (.srt và/hoặc .vtt)
         en-US/Tap 01.srt   (tuỳ chọn) hoặc để trong thư mục con mang tên mã ngôn ngữ
@@ -23,6 +23,9 @@ Cấu trúc thư mục:
 Chạy:
     pip install requests
     python scripts/bulk_upload.py --api https://apidrama.amzshortdrama.lol --token <ADMIN_TOKEN> --root ./phim
+
+Thêm --apps app1,app2 để gán app cho phim mới (movie.json có "apps" thì dùng của movie.json).
+Phim chưa gán app nào sẽ ẩn ở mọi app. Mã app phải được tạo trước trên trang admin.
 
 Thêm --dry-run để chỉ xem danh sách sẽ upload, không gửi gì lên server.
 Chạy lại bao nhiêu lần cũng được.
@@ -182,6 +185,7 @@ def main():
     ap.add_argument("--api", help="URL API, vd https://apidrama.amzshortdrama.lol")
     ap.add_argument("--token", help="ADMIN_TOKEN")
     ap.add_argument("--root", required=True, help="Thư mục chứa các thư mục phim")
+    ap.add_argument("--apps", default="", help="Mã app gán cho phim mới, vd app1,app2")
     ap.add_argument("--dry-run", action="store_true", help="Chỉ in danh sách sẽ upload, không gửi lên server")
     args = ap.parse_args()
 
@@ -255,6 +259,8 @@ def main():
                 tags = [t.strip() for t in tags.split(",")]
             data = {"title": title, "description": info.get("description") or "",
                     "tags": json.dumps([t for t in tags if t], ensure_ascii=False)}
+            apps = info.get("apps") or args.apps
+            data["apps"] = ",".join(apps) if isinstance(apps, list) else apps
             r = request_with_retry(
                 s, "POST", f"{api}/api/admin/movies", data=data,
                 files_factory=(lambda p=poster: {"poster": file_tuple(p)} if p else None),

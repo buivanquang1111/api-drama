@@ -38,6 +38,13 @@ Boy Love thêm/sửa tập hoặc phụ đề → bấm "Đồng bộ từ Boy L
 - **Lưu ý:** Boy Love xoá hoặc thay file (kể cả xoá phim) thì link cũ ở đây hỏng cho tới khi đồng bộ lại.
   Xoá hẳn phim bên đó thì không đồng bộ lại được.
 
+## Chọn phim theo app
+- Trang admin → "Danh sách app": tạo mã app (vd `app1`), rồi tick app cho từng phim hoặc chọn nhiều phim để gán.
+- Mọi API public bắt buộc có `?app=<mã>` nằm trong phần mã hoá, vd `/api/movies/index?app=app1`.
+  Thiếu hoặc sai mã: 400. Mở phim/tập không thuộc app: 404.
+- Phim chưa gán app nào thì ẩn ở mọi app. Thay đổi có hiệu lực sau tối đa 5 phút (cache).
+- Các app dùng chung `APP_ENC_KEY` và `APP_HMAC_SECRET`.
+
 ## API cho app
 Giống Boy Love: `/api/movies`, `/api/movies/index`, `/api/search`, `/api/movies/:id`, `/api/episodes/:id`,
 gọi qua `/x/<token>` + header `X-Auth` (gọi thẳng `/api/...` bị 403).
@@ -47,4 +54,3 @@ Trang admin (upload theo thư mục) hoặc:
 ```bash
 python scripts/bulk_upload.py --api https://apidrama.amzshortdrama.lol --token <ADMIN_TOKEN> --root ./phim
 ```
-# api-drama

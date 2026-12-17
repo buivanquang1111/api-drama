@@ -49,6 +49,10 @@
   .sub { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin:2px 4px 0 0; border-radius:10px; background:var(--line); font-size:11px; white-space:nowrap; }
   .sub.new { background:color-mix(in srgb, var(--accent) 25%, transparent); }
   .sub button { padding:0 3px; border:0; background:transparent; color:var(--danger); font-size:11px; line-height:1; }
+  .app { display:inline-block; padding:1px 7px; margin:3px 4px 0 0; border-radius:4px; font-size:11px; border:1px solid var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); }
+  .app.none { background:transparent; border-color:var(--danger); color:var(--danger); }
+  .apps-pick { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin-top:8px; }
+  select { padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--text); font:inherit; }
   .poster-prev { width:60px; height:84px; object-fit:cover; border-radius:6px; background:var(--line); }
 </style>
 </head>
@@ -64,6 +68,20 @@
   <!-- ============ CỘT TRÁI ============ -->
   <section>
     <div class="card">
+      <h2>Danh sách app</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Mã app</th><th>Tên</th><th>Số phim</th><th></th></tr></thead>
+        <tbody id="appRows"></tbody>
+      </table></div>
+      <form id="appForm" class="row" style="margin-top:8px">
+        <input name="code" type="text" placeholder="mã, vd app1" style="width:100px" required>
+        <input name="name" type="text" placeholder="tên app" style="flex:1;width:80px">
+        <button class="primary small" type="submit">Thêm</button>
+      </form>
+      <div class="muted" style="margin-top:6px">Mã app phải trùng <code>APP_CODE</code> trong app. Phim chưa gán app nào thì ẩn ở mọi app.</div>
+    </div>
+
+    <div class="card">
       <h2>Upload phim từ thư mục</h2>
       <div class="muted">
         Chọn thư mục của 1 bộ phim. Số tập lấy từ số trong tên file video (<code>ep_01.mp4</code>, <code>tap 5.mp4</code>, <code>05.mp4</code>).
@@ -74,6 +92,7 @@
         (<code>vi-VN/Tap 01.srt</code>). Chỉ có phụ đề, không có video cũng được: phụ đề gắn vào tập đã có trên server.
       </div>
       <div class="row" style="margin-top:10px"><input id="folderInput" type="file" webkitdirectory multiple></div>
+      <div class="apps-pick" data-pick="folder"></div>
     </div>
 
     <div class="card">
@@ -83,11 +102,19 @@
         <input name="ids" type="text" class="grow" placeholder="id bên Boy Love, vd 54 hoặc 54, 12" required>
         <button class="primary" type="submit">Nhập</button>
       </form>
+      <div class="apps-pick" data-pick="import"></div>
       <div id="importMsg" class="muted" style="margin-top:6px"></div>
     </div>
 
     <div class="card">
       <div class="row" style="justify-content:space-between"><h2 style="margin:0">Danh sách phim</h2><button id="reload" class="small">Tải lại</button></div>
+      <div class="row" style="margin-top:8px"><span class="muted">Lọc theo app</span><select id="appFilter"></select></div>
+      <div id="bulkBar" class="row hidden" style="margin-top:8px">
+        <b id="bulkCount"></b><select id="bulkApp"></select>
+        <button id="bulkAdd" class="small primary" type="button">Gán</button>
+        <button id="bulkRemove" class="small" type="button">Gỡ</button>
+        <button id="bulkClear" class="small" type="button">Bỏ chọn</button>
+      </div>
       <div id="movies" style="margin-top:8px"></div>
     </div>
 
@@ -98,6 +125,7 @@
         <label>Tag (cách nhau bằng dấu phẩy)</label><input name="tags" type="text" placeholder="Ngôn tình, Tổng tài, Báo thù">
         <label>Mô tả</label><textarea name="description"></textarea>
         <label>Poster (jpg/png/webp)</label><input name="poster" type="file" accept="image/*">
+        <div class="apps-pick" data-pick="create"></div>
         <div class="row" style="margin-top:10px"><button class="primary" type="submit">Tạo phim</button></div>
       </form>
     </div>
@@ -162,6 +190,11 @@
             <button id="dEdit" class="small">Sửa phim</button>
             <button id="dDelete" class="small danger">Xoá phim</button>
           </div>
+        </div>
+        <div style="margin-top:12px">
+          <b>Hiển thị trên app</b>
+          <div class="apps-pick" data-pick="detail"></div>
+          <div class="row" style="margin-top:8px"><button id="dAppsSave" class="small primary" type="button">Lưu</button><span id="dAppsMsg" class="muted"></span></div>
         </div>
         <form id="movieEdit" class="hidden" style="margin-top:10px">
           <div class="row">
@@ -334,8 +367,83 @@ function probeDuration(file) {
 $("#saveToken").onclick = async () => {
   TOKEN = $("#token").value.trim();
   try { localStorage.setItem("admin_token", TOKEN); } catch {}
-  try { await api("/api/admin/ping"); $("#authState").textContent = "✓ Đã đăng nhập"; loadMovies(); }
+  try { await api("/api/admin/ping"); $("#authState").textContent = "✓ Đã đăng nhập"; await loadApps(); loadMovies(); }
   catch (e) { $("#authState").textContent = "✗ " + e.message; }
+};
+
+// ------------------------------------------------------------------ app
+let apps = [];
+const selected = new Set();   // id phim đang tick để gán hàng loạt
+
+const picked = (name) => [...document.querySelectorAll(`[data-pick="${name}"] input:checked`)].map((i) => i.value);
+/** Vẽ các ô tick app; on = mã được tick sẵn (mặc định giữ nguyên lựa chọn hiện tại). */
+function renderPick(name, on = picked(name)) {
+  const label = { folder: "Gán vào:", import: "Gán vào:", create: "Hiển thị trên:", detail: "" }[name];
+  $(`[data-pick="${name}"]`).innerHTML = (label ? `<span class="muted">${label}</span>` : "")
+    + (apps.map((a) => `<label class="inline"><input type="checkbox" value="${esc(a.code)}" ${on.includes(a.code) ? "checked" : ""}> ${esc(a.code)}</label>`).join("")
+      || `<span class="muted">Chưa có app nào, thêm ở "Danh sách app".</span>`);
+}
+
+async function loadApps() {
+  try { apps = (await api("/api/admin/apps")).apps; }
+  catch (e) { $("#appRows").innerHTML = `<tr><td colspan="4" class="muted">Không tải được (${esc(e.message)})</td></tr>`; return; }
+  $("#appRows").innerHTML = apps.map((a) => `<tr><td><code>${esc(a.code)}</code></td><td>${esc(a.name)}</td><td>${a.movie_count}</td>
+    <td><button class="small danger" data-appdel="${esc(a.code)}">Xoá</button></td></tr>`).join("") || `<tr><td colspan="4" class="muted">Chưa có app nào.</td></tr>`;
+  document.querySelectorAll("[data-appdel]").forEach((b) => b.onclick = async () => {
+    const code = b.dataset.appdel;
+    if (!confirm(`Xoá app "${code}"? App này sẽ không gọi được dữ liệu nữa, phim không bị xoá.`)) return;
+    try { await api("/api/admin/apps/" + code, { method: "DELETE" }); await refreshApps(); }
+    catch (e) { alert(e.message); }
+  });
+  const filter = $("#appFilter").value;
+  $("#appFilter").innerHTML = `<option value="">Tất cả</option><option value="-">Chưa gán app</option>`
+    + apps.map((a) => `<option value="${esc(a.code)}">${esc(a.code)}</option>`).join("");
+  $("#appFilter").value = [...$("#appFilter").options].some((o) => o.value === filter) ? filter : "";
+  $("#bulkApp").innerHTML = apps.map((a) => `<option>${esc(a.code)}</option>`).join("");
+  for (const name of ["folder", "import", "create"]) renderPick(name);
+  renderPick("detail", currentMovie?.apps || []);
+}
+
+/** Sau khi thêm/xoá app hoặc đổi gán: tải lại app, danh sách phim, phim đang mở. */
+async function refreshApps() {
+  await loadApps();
+  if (current) await openMovie(current); else await loadMovies();
+  await loadApps();
+}
+
+$("#appForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try { await upload("POST", "/api/admin/apps", new FormData(ev.target)); ev.target.reset(); await loadApps(); }
+  catch (e) { alert(e.message); }
+};
+
+function assign(ids, field, codes) {
+  const fd = new FormData();
+  fd.append("movie_ids", ids.join(",")); fd.append(field, codes.join(","));
+  return upload("POST", "/api/admin/movies/apps", fd);
+}
+function renderBulk() {
+  $("#bulkBar").classList.toggle("hidden", !selected.size);
+  $("#bulkCount").textContent = `Đã chọn ${selected.size}`;
+}
+for (const [button, field] of [["#bulkAdd", "add"], ["#bulkRemove", "remove"]]) {
+  $(button).onclick = async () => {
+    if (!$("#bulkApp").value) { alert("Chưa có app nào"); return; }
+    try { await assign([...selected], field, [$("#bulkApp").value]); selected.clear(); await refreshApps(); }
+    catch (e) { alert(e.message); }
+  };
+}
+$("#bulkClear").onclick = () => { selected.clear(); loadMovies(); };
+$("#appFilter").onchange = () => { selected.clear(); loadMovies(); };
+
+$("#dAppsSave").onclick = async () => {
+  const fd = new FormData();
+  fd.append("apps", picked("detail").join(","));
+  try {
+    await upload("PATCH", "/api/admin/movies/" + current, fd);
+    await refreshApps();
+    $("#dAppsMsg").textContent = "✓ Đã lưu, app cập nhật sau tối đa 5 phút";
+  } catch (e) { alert(e.message); }
 };
 
 // ------------------------------------------------------------------ danh sách phim
@@ -344,17 +452,26 @@ function tagHtml(tags) {
 }
 
 async function loadMovies() {
+  renderBulk();
+  const filter = $("#appFilter").value;
   let data;
-  try { data = await authGet("/api/movies?limit=100"); }
+  try { data = await authGet("/api/movies?limit=100" + (filter && filter !== "-" ? "&app=" + encodeURIComponent(filter) : "")); }
   catch (e) { $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
-  $("#movies").innerHTML = (data.movies || []).map((m) => `
+  const shown = (data.movies || []).filter((m) => filter !== "-" || !(m.apps || []).length);
+  const badges = (m) => (m.apps || []).map((c) => `<span class="app">${esc(c)}</span>`).join("") || `<span class="app none">Chưa gán app · đang ẩn</span>`;
+  $("#movies").innerHTML = shown.map((m) => `
     <div class="movie ${current === m.id ? "active" : ""}" data-id="${m.id}">
+      <input type="checkbox" data-sel="${m.id}" ${selected.has(m.id) ? "checked" : ""}>
       ${m.poster ? `<img src="${esc(m.poster)}" loading="lazy" alt="">` : `<div class="ph"></div>`}
-      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source === "boylove" ? ` · Boy Love #${m.source_id}` : ""}</div>${tagHtml(m.tags)}</div>
-    </div>`).join("") || `<div class="muted">Chưa có phim nào.</div>`;
+      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source === "boylove" ? ` · Boy Love #${m.source_id}` : ""}</div>${tagHtml(m.tags)}<div>${badges(m)}</div></div>
+    </div>`).join("") || `<div class="muted">Không có phim nào.</div>`;
+  document.querySelectorAll("[data-sel]").forEach((cb) => {
+    cb.onclick = (ev) => ev.stopPropagation();   // tick không mở phim
+    cb.onchange = () => { selected[cb.checked ? "add" : "delete"](Number(cb.dataset.sel)); renderBulk(); };
+  });
   document.querySelectorAll(".movie").forEach((el) => el.onclick = () => openMovie(Number(el.dataset.id)));
 }
-$("#reload").onclick = loadMovies;
+$("#reload").onclick = () => loadApps().then(loadMovies);
 
 // "Xem JSON": link thường không gửi được token => tải kèm token rồi mở bản JSON trong tab mới
 $("#dJson").onclick = async (ev) => {
@@ -374,6 +491,8 @@ async function openMovie(id) {
   catch (e) { alert(e.message); return; }
   currentMovie = data.movie;
   currentEps = data.episodes;
+  renderPick("detail", currentMovie.apps || []);
+  $("#dAppsMsg").textContent = "";
   $("#empty").classList.add("hidden");
   $("#detail").classList.remove("hidden");
   $("#movieEdit").classList.add("hidden");
@@ -394,8 +513,11 @@ $("#movieForm").onsubmit = async (ev) => {
   ev.preventDefault();
   const btn = ev.target.querySelector("button"); btn.disabled = true;
   try {
-    const data = await upload("POST", "/api/admin/movies", new FormData(ev.target));
+    const form = new FormData(ev.target);
+    form.append("apps", picked("create").join(","));
+    const data = await upload("POST", "/api/admin/movies", form);
     ev.target.reset();
+    renderPick("create", []);
     await openMovie(data.movie.id);
   } catch (e) { alert(e.message); }
   btn.disabled = false;
@@ -434,7 +556,10 @@ $("#dDelete").onclick = async () => {
 };
 
 // ------------------------------------------------------------------ nhập phim từ Boy Love
-const importOne = (id) => api("/api/admin/import/boylove/" + id, { method: "POST" });
+const importOne = (id, codes = []) => {
+  const fd = new FormData(); fd.append("apps", codes.join(","));
+  return upload("POST", "/api/admin/import/boylove/" + id, fd);
+};
 const importText = (r) => `✓ ${r.title}: ${r.created ? "đã nhập" : "đã đồng bộ"} ${r.episodes} tập`
   + (!r.created && r.added ? `, thêm ${r.added}` : "") + (r.removed ? `, xoá ${r.removed}` : "");
 
@@ -447,11 +572,12 @@ $("#importForm").onsubmit = async (ev) => {
   let last = null;
   for (const id of ids) {
     $("#importMsg").innerHTML = [...lines, `Đang nhập phim ${esc(id)}...`].join("<br>");
-    try { const r = await importOne(id); last = r.movie_id; lines.push(esc(importText(r))); }
+    try { const r = await importOne(id, picked("import")); last = r.movie_id; lines.push(esc(importText(r))); }
     catch (e) { lines.push(`<span class="st-err">✗ ${esc(id)}: ${esc(e.message)}</span>`); }
   }
   $("#importMsg").innerHTML = lines.join("<br>");
   btn.disabled = false;
+  await loadApps();
   if (last) await openMovie(last);
 };
 
@@ -614,7 +740,7 @@ async function preparePlan(files, { name, movieId, afterUpload, all }) {
     movie = d.movie;
     for (const e of d.episodes) serverEps.set(e.ep_number, e);
   }
-  plan = { files, all: all || files, scan, movie, serverEps, afterUpload: !!afterUpload, folder: name || "", rows: scan.rows.map((r) => ({ ...r, replace: false, status: "" })) };
+  plan = { files, fromDetail: !!movieId, all: all || files, scan, movie, serverEps, afterUpload: !!afterUpload, folder: name || "", rows: scan.rows.map((r) => ({ ...r, replace: false, status: "" })) };
 
   $("#fpName").value = movie ? movie.title : (name || "");
   $("#fpTags").value = ""; $("#fpDesc").value = ""; $("#fpMsg").textContent = "";
@@ -700,12 +826,16 @@ $("#fpRun").onclick = async () => {
   try {
     // 1) phim: tạo mới nếu chưa có
     let movieId = plan.movie?.id;
+    // gán app chỉ áp dụng cho "Upload phim từ thư mục", không áp dụng khi thêm file từ trang chi tiết phim
+    const folderApps = plan.fromDetail ? [] : picked("folder");
+    if (movieId && folderApps.length) await assign([movieId], "add", folderApps);
     if (!movieId) {
       const title = $("#fpName").value.trim();
       if (!title) { alert("Nhập tên phim"); btn.disabled = false; return; }
       const fd = new FormData();
       fd.append("title", title); fd.append("tags", $("#fpTags").value); fd.append("description", $("#fpDesc").value);
       if (plan.scan.poster) fd.append("poster", plan.scan.poster);
+      fd.append("apps", folderApps.join(","));
       $("#fpMsg").textContent = "Đang tạo phim...";
       movieId = (await upload("POST", "/api/admin/movies", fd)).movie.id;
     } else if (plan.scan.poster && !plan.movie.poster) {
@@ -753,6 +883,7 @@ $("#fpRun").onclick = async () => {
     renderPlan();
     $("#fpMsg").textContent = fail ? `${ok} tập xong, ${fail} tập lỗi — bấm Upload để thử lại` : `✓ Đã upload ${ok} tập`;
     await openMovie(movieId);
+    await loadApps();
   } catch (e) { $("#fpMsg").textContent = "✗ " + e.message; }
   $("#fpProg").style.width = "0";
   btn.disabled = false;

@@ -10,7 +10,14 @@
  *   GET  /api/movies/:id                 chi tiết phim + danh sách tập (mỗi tập có subtitles), cache 60 giây
  *   GET  /api/episodes/:id               chi tiết 1 tập (có subtitles), cache 60 giây
  *
+ * Mọi API public bắt buộc có ?app=<mã app> (nằm trong đường dẫn đã mã hoá), chỉ trả phim được gán cho app đó.
+ * Request có ADMIN_TOKEN mà không gửi app thì xem được tất cả.
+ *
  * Admin (header Authorization: Bearer <ADMIN_TOKEN>):
+ *   GET    /api/admin/apps                         danh sách app + số phim
+ *   POST   /api/admin/apps                         thêm app (multipart: code, name)
+ *   DELETE /api/admin/apps/:code                   xoá app (gỡ mã app khỏi mọi phim)
+ *   POST   /api/admin/movies/apps                  gán/gỡ hàng loạt (multipart: movie_ids, add | remove)
  *   GET    /api/admin/ping                         kiểm tra token
  *   POST   /api/admin/movies                       tạo phim (multipart: title, tags, description, poster)
  *                                                   tags: "Ngôn tình, Tổng tài" hoặc JSON ["Ngôn tình","Tổng tài"]
@@ -98,17 +105,17 @@ async function route(request, env, ctx) {
     throw new HttpError(403, "Forbidden");
   }
 
-  // Public API
+  // Public API (khoá cache là URL thật, gồm cả ?app= => mỗi app cache riêng)
   if (method === "GET" && path === "/api/movies") return listMovies(url, env, fresh);
-  if (method === "GET" && path === "/api/movies/index") return fresh ? movieIndex(url, env) : cached(url, ctx, 300, () => movieIndex(url, env));
-  if (method === "GET" && path === "/api/search") return fresh ? searchMovies(url, env) : cached(url, ctx, 60, () => searchMovies(url, env));
+  if (method === "GET" && path === "/api/movies/index") return fresh ? movieIndex(url, env, true) : cached(url, ctx, 300, () => movieIndex(url, env));
+  if (method === "GET" && path === "/api/search") return fresh ? searchMovies(url, env, true) : cached(url, ctx, 60, () => searchMovies(url, env));
   if (method === "GET" && (m = path.match(/^\/api\/movies\/(\d+)$/))) {
     const id = Number(m[1]);
     return fresh ? getMovie(id, url, env, true) : cached(url, ctx, 60, () => getMovie(id, url, env));
   }
   if (method === "GET" && (m = path.match(/^\/api\/episodes\/(\d+)$/))) {
     const id = Number(m[1]);
-    return fresh ? getEpisode(id, url, env) : cached(url, ctx, 60, () => getEpisode(id, url, env));
+    return fresh ? getEpisode(id, url, env, true) : cached(url, ctx, 60, () => getEpisode(id, url, env));
   }
 
   // Admin API
@@ -116,8 +123,14 @@ async function route(request, env, ctx) {
     await requireAdmin(request, env);
     if (method === "GET" && path === "/api/admin/ping") return json({ ok: true });
     if (method === "POST" && path === "/api/admin/movies") return createMovie(request, url, env);
+    if (path === "/api/admin/apps") {
+      if (method === "GET") return listApps(env);
+      if (method === "POST") return createApp(request, env);
+    }
+    if (method === "DELETE" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)$/))) return deleteApp(m[1], env);
+    if (method === "POST" && path === "/api/admin/movies/apps") return assignApps(request, env);
     if (method === "POST" && (m = path.match(/^\/api\/admin\/import\/boylove\/(\d+)$/))) {
-      return importFromBoyLove(Number(m[1]), env);
+      return importFromBoyLove(Number(m[1]), request, env);
     }
     if ((m = path.match(/^\/api\/admin\/movies\/(\d+)$/))) {
       if (method === "PATCH") return updateMovie(Number(m[1]), request, url, env);
@@ -151,16 +164,20 @@ async function listMovies(url, env, admin = false) {
   const offset = (page - 1) * limit;
 
   const tag = str(url.searchParams.get("tag"));
-  // lọc theo tag: so khớp đúng 1 phần tử trong mảng tags
-  const where = tag ? "WHERE EXISTS (SELECT 1 FROM json_each(movies.tags) WHERE value = ?3)" : "";
-  const list = env.DB.prepare(`SELECT * FROM movies ${where} ORDER BY id DESC LIMIT ?1 OFFSET ?2`);
-  const count = env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM movies ${where.replace("?3", "?1")}`
-  );
-  const [{ results }, totalRow] = await Promise.all([
-    (tag ? list.bind(limit, offset, tag) : list.bind(limit, offset)).all(),
-    (tag ? count.bind(tag) : count).first(),
-  ]);
+  const app = await requestApp(url, env, admin);
+  // lọc theo app và tag: so khớp đúng 1 phần tử trong mảng JSON
+  const conds = [], params = [];
+  for (const [column, value] of [["apps", app], ["tags", tag]]) {
+    if (!value) continue;
+    params.push(value);
+    conds.push(`EXISTS (SELECT 1 FROM json_each(movies.${column}) WHERE value = ?${params.length})`);
+  }
+  const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+  const n = params.length;
+  const list = env.DB.prepare(`SELECT * FROM movies ${where} ORDER BY id DESC LIMIT ?${n + 1} OFFSET ?${n + 2}`)
+    .bind(...params, limit, offset);
+  const count = env.DB.prepare(`SELECT COUNT(*) AS total FROM movies ${where}`);
+  const [{ results }, totalRow] = await Promise.all([list.all(), (n ? count.bind(...params) : count).first()]);
 
   const base = mediaBase(url, env);
   return json({
@@ -173,8 +190,9 @@ async function listMovies(url, env, admin = false) {
 }
 
 async function getMovie(id, url, env, admin = false) {
+  const app = await requestApp(url, env, admin);
   const movie = await env.DB.prepare("SELECT * FROM movies WHERE id = ?1").bind(id).first();
-  if (!movie) throw new HttpError(404, "Movie not found");
+  if (!movie || !inApp(movie, app)) throw new HttpError(404, "Movie not found");
   const { results } = await env.DB.prepare(
     "SELECT * FROM episodes WHERE movie_id = ?1 ORDER BY ep_number ASC"
   ).bind(id).all();
@@ -190,8 +208,9 @@ async function getMovie(id, url, env, admin = false) {
  * Toàn bộ phim, chỉ trường cần cho danh sách + search trên máy.
  * Kèm first_episode = tập có số nhỏ nhất đã có video (null nếu phim chưa có tập nào có video).
  */
-async function movieIndex(url, env) {
-  const { results } = await env.DB.prepare(
+async function movieIndex(url, env, admin = false) {
+  const app = await requestApp(url, env, admin);
+  const query = env.DB.prepare(
     `SELECT m.id, m.title, m.tags, m.description, m.poster_key, m.episode_count,
             e.id AS ep_id, e.ep_number, e.video_key, e.duration
        FROM movies m
@@ -199,8 +218,10 @@ async function movieIndex(url, env) {
          SELECT id FROM episodes
           WHERE movie_id = m.id AND video_key IS NOT NULL
           ORDER BY ep_number ASC LIMIT 1)
+      ${app ? "WHERE EXISTS (SELECT 1 FROM json_each(m.apps) WHERE value = ?1)" : ""}
       ORDER BY m.id DESC`
-  ).all();
+  );
+  const { results } = await (app ? query.bind(app) : query).all();
   const base = mediaBase(url, env);
   return json({
     total: results.length,
@@ -228,18 +249,20 @@ async function movieIndex(url, env) {
  * "tinh yeu" khớp "Tình Yêu". Mọi từ trong q đều phải xuất hiện.
  * Số phim nhỏ (vài trăm) nên lọc trong Worker; D1 chỉ đọc 1 dòng / phim.
  */
-async function searchMovies(url, env) {
+async function searchMovies(url, env, admin = false) {
+  const app = await requestApp(url, env, admin);
   const q = normalizeText(url.searchParams.get("q"));
   const limit = clampInt(url.searchParams.get("limit"), 1, 50, 20);
   if (q.length < 1) return json({ q: "", total: 0, movies: [] });
   const words = q.split(" ");
 
   const { results } = await env.DB.prepare(
-    "SELECT id, title, tags, description, poster_key, episode_count, created_at FROM movies"
+    "SELECT id, title, tags, description, poster_key, episode_count, created_at, apps FROM movies"
   ).all();
 
   const scored = [];
   for (const r of results) {
+    if (!inApp(r, app)) continue;
     const t = normalizeText(r.title);
     const hay = `${t} ${normalizeText(parseTags(r.tags).join(" "))}`;
     if (!words.every((w) => hay.includes(w))) continue;
@@ -293,9 +316,12 @@ async function refreshEpisodeCount(env, movieId) {
   ).bind(movieId).run();
 }
 
-async function getEpisode(id, url, env) {
-  const ep = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?1").bind(id).first();
-  if (!ep) throw new HttpError(404, "Episode not found");
+async function getEpisode(id, url, env, admin = false) {
+  const app = await requestApp(url, env, admin);
+  const ep = await env.DB.prepare(
+    "SELECT e.*, m.apps FROM episodes e JOIN movies m ON m.id = e.movie_id WHERE e.id = ?1"
+  ).bind(id).first();
+  if (!ep || !inApp(ep, app)) throw new HttpError(404, "Episode not found");
   return json({ episode: episodeDto(ep, mediaBase(url, env)) });
 }
 
@@ -307,8 +333,9 @@ async function createMovie(request, url, env) {
   if (!title) throw new HttpError(400, "title is required");
 
   const row = await env.DB.prepare(
-    "INSERT INTO movies (title, tags, description) VALUES (?1, ?2, ?3) RETURNING *"
-  ).bind(title, JSON.stringify(readTags(form.get("tags"))), str(form.get("description"))).first();
+    "INSERT INTO movies (title, tags, description, apps) VALUES (?1, ?2, ?3, ?4) RETURNING *"
+  ).bind(title, JSON.stringify(readTags(form.get("tags"))), str(form.get("description")),
+    JSON.stringify(await readApps(env, form.get("apps")))).first();
 
   const poster = fileOrNull(form.get("poster"));
   if (poster) {
@@ -329,6 +356,7 @@ async function updateMovie(id, request, url, env) {
     tags: form.has("tags") ? JSON.stringify(readTags(form.get("tags"))) : movie.tags,
     description: form.has("description") ? str(form.get("description")) : movie.description,
     poster_key: movie.poster_key,
+    apps: form.has("apps") ? JSON.stringify(await readApps(env, form.get("apps"))) : movie.apps,
   };
   if (!next.title) throw new HttpError(400, "title cannot be empty");
 
@@ -336,8 +364,8 @@ async function updateMovie(id, request, url, env) {
   if (poster) next.poster_key = await putFile(env, `movies/${id}/poster`, poster);
 
   const row = await env.DB.prepare(
-    "UPDATE movies SET title=?1, tags=?2, description=?3, poster_key=?4 WHERE id=?5 RETURNING *"
-  ).bind(next.title, next.tags, next.description, next.poster_key, id).first();
+    "UPDATE movies SET title=?1, tags=?2, description=?3, poster_key=?4, apps=?5 WHERE id=?6 RETURNING *"
+  ).bind(next.title, next.tags, next.description, next.poster_key, next.apps, id).first();
 
   if (poster && movie.poster_key) await env.BUCKET.delete(movie.poster_key);
   return json({ movie: movieDto(row, mediaBase(url, env)) });
@@ -488,6 +516,93 @@ async function deleteEpisode(id, env) {
   return json({ deleted: true });
 }
 
+// ---------------------------------------------------------------- app: chọn phim hiển thị
+
+const APP_CODE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** Mã app của request. Thiếu hoặc không tồn tại => 400. Admin không gửi app => null (xem tất cả). */
+async function requestApp(url, env, admin) {
+  const code = str(url.searchParams.get("app"));
+  if (!code) {
+    if (admin) return null;
+    throw new HttpError(400, "app is required");
+  }
+  const found = APP_CODE.test(code) && await env.DB.prepare("SELECT code FROM apps WHERE code = ?1").bind(code).first();
+  if (!found) throw new HttpError(400, "Unknown app");
+  return code;
+}
+
+/** app = null (admin) => luôn đúng. */
+const inApp = (row, app) => !app || parseTags(row.apps).includes(app);
+
+/** "app1, app2" hoặc JSON ["app1","app2"] => mảng mã app đã tồn tại. Có mã lạ => 400. */
+async function readApps(env, v) {
+  const list = readTags(v);
+  if (!list.length) return [];
+  const { results } = await env.DB.prepare("SELECT code FROM apps").all();
+  const known = new Set(results.map((r) => r.code));
+  const unknown = list.filter((c) => !known.has(c));
+  if (unknown.length) throw new HttpError(400, `Chưa có app: ${unknown.join(", ")}`);
+  return list;
+}
+
+/** Thêm / gỡ mã app cho nhiều phim, 1 câu lệnh cho mỗi mã. */
+async function changeApps(env, movieIds, add, remove) {
+  const ids = JSON.stringify(movieIds);
+  const statements = [
+    ...add.map((code) => env.DB.prepare(
+      `UPDATE movies SET apps = (SELECT json_group_array(value) FROM
+         (SELECT value FROM json_each(movies.apps) UNION SELECT ?1 ORDER BY value))
+        WHERE id IN (SELECT value FROM json_each(?2))`).bind(code, ids)),
+    ...remove.map((code) => env.DB.prepare(
+      `UPDATE movies SET apps = (SELECT json_group_array(value) FROM json_each(movies.apps) WHERE value <> ?1)
+        WHERE id IN (SELECT value FROM json_each(?2))`).bind(code, ids)),
+  ];
+  if (statements.length) await env.DB.batch(statements);
+}
+
+async function listApps(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT a.code, a.name,
+            (SELECT COUNT(*) FROM movies m WHERE EXISTS (SELECT 1 FROM json_each(m.apps) WHERE value = a.code)) AS movie_count
+       FROM apps a ORDER BY a.code`
+  ).all();
+  return json({ apps: results });
+}
+
+async function createApp(request, env) {
+  const form = await request.formData();
+  const code = (str(form.get("code")) || "").toLowerCase();
+  if (!APP_CODE.test(code)) throw new HttpError(400, "Mã app chỉ gồm a-z, 0-9, _ và -, tối đa 32 ký tự");
+  const row = await env.DB.prepare(
+    "INSERT INTO apps (code, name) VALUES (?1, ?2) ON CONFLICT (code) DO NOTHING RETURNING code, name"
+  ).bind(code, str(form.get("name")) || code).first();
+  if (!row) throw new HttpError(409, `App "${code}" đã có`);
+  return json({ app: row }, 201);
+}
+
+async function deleteApp(code, env) {
+  const found = await env.DB.prepare("SELECT code FROM apps WHERE code = ?1").bind(code).first();
+  if (!found) throw new HttpError(404, "App not found");
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE movies SET apps = (SELECT json_group_array(value) FROM json_each(movies.apps) WHERE value <> ?1)
+        WHERE EXISTS (SELECT 1 FROM json_each(movies.apps) WHERE value = ?1)`).bind(code),
+    env.DB.prepare("DELETE FROM apps WHERE code = ?1").bind(code),
+  ]);
+  return json({ deleted: true });
+}
+
+async function assignApps(request, env) {
+  const form = await request.formData();
+  const ids = String(form.get("movie_ids") || "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const add = await readApps(env, form.get("add"));
+  const remove = await readApps(env, form.get("remove"));
+  if (!ids.length || (!add.length && !remove.length)) throw new HttpError(400, "Cần movie_ids và add hoặc remove");
+  await changeApps(env, ids, add, remove);
+  return json({ updated: ids.length });
+}
+
 // ---------------------------------------------------------------- admin: nhập phim từ Boy Love
 
 /** Gọi API Boy Love lấy phim + tập (kèm token admin của Boy Love: vượt REQUIRE_APP_AUTH, không qua cache). */
@@ -534,7 +649,10 @@ function mergeSubs(oldList, linked) {
  * Đồng bộ: giữ tên/tag/mô tả đã sửa ở đây và mọi file upload riêng ở đây.
  * Số câu lệnh D1 cố định (dùng json_each), phim nhiều tập không vượt giới hạn.
  */
-async function importFromBoyLove(sourceId, env) {
+async function importFromBoyLove(sourceId, request, env) {
+  // apps (tuỳ chọn): gán khi nhập; đồng bộ lại thì cộng thêm, không gỡ app đã gán
+  const hasForm = (request.headers.get("content-type") || "").includes("form");
+  const apps = hasForm ? await readApps(env, (await request.formData()).get("apps")) : [];
   const data = await fetchBoyLoveMovie(sourceId, env);
   const root = normalizeBase(env.MEDIA_BASE_URL_BOYLOVE);
   const src = data.movie;
@@ -597,6 +715,8 @@ async function importFromBoyLove(sourceId, env) {
       subtitles: JSON.stringify(mergeSubs(subs, [])),
     });
   }
+
+  if (apps.length) await changeApps(env, [movie.id], apps, []);
 
   await env.DB.batch([
     env.DB.prepare(
@@ -865,9 +985,10 @@ function safeEqual(a, b) {
 
 // ---------------------------------------------------------------- helpers
 
-/** admin = true: kèm source / source_id cho trang admin. API app không có 2 trường này. */
+/** admin = true: kèm apps / source / source_id cho trang admin. API app không có các trường này. */
 function movieDto(r, base, admin = false) {
   return {
+    ...(admin ? { apps: parseTags(r.apps) } : {}),
     ...(admin && r.source ? { source: r.source, source_id: r.source_id } : {}),
     id: r.id,
     title: r.title,
