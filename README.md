@@ -1,0 +1,50 @@
+# api-drama
+
+Server short drama thứ 2, tách riêng khỏi Server Drama Boy Love (Worker, D1, R2, admin, khoá riêng).
+Cùng định dạng API, chỉ khác: **tập phim không có ảnh thumb** (không có trường `thumb`). Domain: `https://apidrama.amzshortdrama.lol` (API, `/admin/` và media).
+
+## Chạy local
+```bash
+npm install
+cp .dev.vars.example .dev.vars     # sửa các giá trị
+npm run db:migrate:local
+npm run dev                        # http://localhost:8787/admin/
+```
+
+## Deploy lần đầu
+1. `npm install && npx wrangler login`
+2. `npx wrangler d1 create api-drama-db` → dán `database_id` vào `wrangler.toml`
+3. `npx wrangler r2 bucket create api-drama-files`
+4. Dashboard → R2 → `api-drama-files` → Settings → Custom Domains → thêm `apidrama.amzshortdrama.lol`
+   (bước này tạo DNS record mà route của Worker cần).
+5. `npm run db:migrate:remote`
+6. Secret (ADMIN_TOKEN, APP_ENC_KEY, APP_HMAC_SECRET phải là chuỗi MỚI):
+```bash
+openssl rand -hex 32   # chạy 3 lần, mỗi secret một chuỗi
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put APP_ENC_KEY
+npx wrangler secret put APP_HMAC_SECRET
+npx wrangler secret put BOYLOVE_ADMIN_TOKEN   # ADMIN_TOKEN hiện tại của Boy Love
+```
+7. `npm run deploy`, mở `https://apidrama.amzshortdrama.lol/admin/`
+
+## Phim liên kết từ Boy Love
+Trang admin → "Nhập phim từ Boy Love" → nhập id (vd `54`). Chỉ ghi D1, không copy file.
+Boy Love thêm/sửa tập hoặc phụ đề → bấm "Đồng bộ từ Boy Love".
+
+- Đồng bộ giữ: tên/tag/mô tả đã sửa ở đây, video/phụ đề upload riêng ở đây.
+- Đồng bộ theo số tập của Boy Love: tập bên đó bị xoá thì ở đây cũng xoá.
+- Xoá hoặc ghi đè ở api-drama không đụng file của Boy Love.
+- **Lưu ý:** Boy Love xoá hoặc thay file (kể cả xoá phim) thì link cũ ở đây hỏng cho tới khi đồng bộ lại.
+  Xoá hẳn phim bên đó thì không đồng bộ lại được.
+
+## API cho app
+Giống Boy Love: `/api/movies`, `/api/movies/index`, `/api/search`, `/api/movies/:id`, `/api/episodes/:id`,
+gọi qua `/x/<token>` + header `X-Auth` (gọi thẳng `/api/...` bị 403).
+
+## Upload phim riêng
+Trang admin (upload theo thư mục) hoặc:
+```bash
+python scripts/bulk_upload.py --api https://apidrama.amzshortdrama.lol --token <ADMIN_TOKEN> --root ./phim
+```
+# api-drama
