@@ -45,6 +45,12 @@ Boy Love thêm/sửa tập hoặc phụ đề → bấm "Đồng bộ từ Boy L
 - Phim chưa gán app nào thì ẩn ở mọi app. Thay đổi có hiệu lực sau tối đa 5 phút (cache).
 - Các app dùng chung `APP_ENC_KEY` và `APP_HMAC_SECRET`.
 
+## Thứ hạng trending theo app
+- Trang admin: lọc theo 1 app, nhập số thứ hạng (1 = đầu tiên) vào ô "Top" của từng phim. Để trống = chưa xếp.
+- `/api/movies/index` và `/api/movies` trả phim theo thứ hạng của app đang gọi, phim chưa xếp hạng nằm sau (id giảm dần).
+  Mỗi phim có `index_sort` (số hoặc `null`). `/api/search` vẫn theo độ khớp, đồng hạng thì theo thứ hạng.
+- Gỡ phim khỏi app hoặc xoá app thì thứ hạng cũng bị xoá. Đồng bộ phim từ Boy Love không đụng tới thứ hạng.
+
 ## API cho app
 Giống Boy Love: `/api/movies`, `/api/movies/index`, `/api/search`, `/api/movies/:id`, `/api/episodes/:id`,
 gọi qua `/x/<token>` + header `X-Auth` (gọi thẳng `/api/...` bị 403).

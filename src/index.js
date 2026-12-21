@@ -18,6 +18,10 @@
  *   POST   /api/admin/apps                         thêm app (multipart: code, name)
  *   DELETE /api/admin/apps/:code                   xoá app (gỡ mã app khỏi mọi phim)
  *   POST   /api/admin/movies/apps                  gán/gỡ hàng loạt (multipart: movie_ids, add | remove)
+ *   POST   /api/admin/apps/:code/rank              thứ hạng trending của 1 phim trong app (multipart: movie_id, rank; rank trống = bỏ xếp)
+ *
+ * Danh sách phim (index, list) trả theo thứ hạng trending của app (số nhỏ trước, JSON có index_sort),
+ * phim chưa xếp hạng nằm sau, theo id giảm dần. /api/search vẫn theo độ khớp, đồng hạng thì theo thứ hạng.
  *   GET    /api/admin/ping                         kiểm tra token
  *   POST   /api/admin/movies                       tạo phim (multipart: title, tags, description, poster)
  *                                                   tags: "Ngôn tình, Tổng tài" hoặc JSON ["Ngôn tình","Tổng tài"]
@@ -129,6 +133,7 @@ async function route(request, env, ctx) {
     }
     if (method === "DELETE" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)$/))) return deleteApp(m[1], env);
     if (method === "POST" && path === "/api/admin/movies/apps") return assignApps(request, env);
+    if (method === "POST" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)\/rank$/))) return setRank(m[1], request, env);
     if (method === "POST" && (m = path.match(/^\/api\/admin\/import\/boylove\/(\d+)$/))) {
       return importFromBoyLove(Number(m[1]), request, env);
     }
@@ -174,8 +179,13 @@ async function listMovies(url, env, admin = false) {
   }
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const n = params.length;
-  const list = env.DB.prepare(`SELECT * FROM movies ${where} ORDER BY id DESC LIMIT ?${n + 1} OFFSET ?${n + 2}`)
-    .bind(...params, limit, offset);
+  // có app: xếp theo thứ hạng trending của app đó (?1 luôn là app), chưa xếp hạng thì sau, rồi id giảm dần
+  const list = env.DB.prepare(
+    `SELECT movies.*${app ? ", r.rank AS index_sort" : ""} FROM movies
+       ${app ? "LEFT JOIN app_rank r ON r.movie_id = movies.id AND r.app = ?1" : ""}
+       ${where}
+      ORDER BY ${app ? "r.rank IS NULL, r.rank ASC, " : ""}movies.id DESC LIMIT ?${n + 1} OFFSET ?${n + 2}`
+  ).bind(...params, limit, offset);
   const count = env.DB.prepare(`SELECT COUNT(*) AS total FROM movies ${where}`);
   const [{ results }, totalRow] = await Promise.all([list.all(), (n ? count.bind(...params) : count).first()]);
 
@@ -197,9 +207,12 @@ async function getMovie(id, url, env, admin = false) {
     "SELECT * FROM episodes WHERE movie_id = ?1 ORDER BY ep_number ASC"
   ).bind(id).all();
 
+  const rank = app
+    ? await env.DB.prepare("SELECT rank FROM app_rank WHERE app = ?1 AND movie_id = ?2").bind(app, id).first()
+    : null;
   const base = mediaBase(url, env);
   return json({
-    movie: { ...movieDto(movie, base, admin), episode_count: results.length },
+    movie: { ...movieDto(movie, base, admin), episode_count: results.length, ...(app ? { index_sort: rank?.rank ?? null } : {}) },
     episodes: results.map((e) => episodeDto(e, base)),
   });
 }
@@ -212,14 +225,15 @@ async function movieIndex(url, env, admin = false) {
   const app = await requestApp(url, env, admin);
   const query = env.DB.prepare(
     `SELECT m.id, m.title, m.tags, m.description, m.poster_key, m.episode_count,
-            e.id AS ep_id, e.ep_number, e.video_key, e.duration
+            e.id AS ep_id, e.ep_number, e.video_key, e.duration${app ? ", rk.rank AS index_sort" : ""}
        FROM movies m
+       ${app ? "LEFT JOIN app_rank rk ON rk.movie_id = m.id AND rk.app = ?1" : ""}
        LEFT JOIN episodes e ON e.id = (
          SELECT id FROM episodes
           WHERE movie_id = m.id AND video_key IS NOT NULL
           ORDER BY ep_number ASC LIMIT 1)
       ${app ? "WHERE EXISTS (SELECT 1 FROM json_each(m.apps) WHERE value = ?1)" : ""}
-      ORDER BY m.id DESC`
+      ORDER BY ${app ? "rk.rank IS NULL, rk.rank ASC, " : ""}m.id DESC`
   );
   const { results } = await (app ? query.bind(app) : query).all();
   const base = mediaBase(url, env);
@@ -232,6 +246,7 @@ async function movieIndex(url, env, admin = false) {
       description: r.description,
       poster: keyToUrl(r.poster_key, base),
       episode_count: r.episode_count,
+      ...(app ? { index_sort: r.index_sort ?? null } : {}),
       first_episode: r.ep_id
         ? {
             id: r.ep_id,
@@ -269,13 +284,21 @@ async function searchMovies(url, env, admin = false) {
     const score = t === q ? 0 : t.startsWith(q) ? 1 : t.includes(q) ? 2 : 3;
     scored.push({ r, score });
   }
-  scored.sort((a, b) => a.score - b.score || b.r.id - a.r.id);
+  // đồng độ khớp thì theo thứ hạng trending của app (chưa xếp hạng sau), rồi id giảm dần
+  const ranks = new Map();
+  if (app) {
+    const rows = await env.DB.prepare("SELECT movie_id, rank FROM app_rank WHERE app = ?1").bind(app).all();
+    for (const x of rows.results) ranks.set(x.movie_id, x.rank);
+  }
+  const rk = (r) => ranks.get(r.id) ?? 1e9;
+  scored.sort((a, b) => a.score - b.score || rk(a.r) - rk(b.r) || b.r.id - a.r.id);
 
   const base = mediaBase(url, env);
   return json({
     q: url.searchParams.get("q"),
     total: scored.length,
-    movies: scored.slice(0, limit).map(({ r }) => movieDto(r, base)),
+    movies: scored.slice(0, limit).map(({ r }) =>
+      movieDto(app ? { ...r, index_sort: ranks.get(r.id) ?? null } : r, base)),
   });
 }
 
@@ -367,6 +390,11 @@ async function updateMovie(id, request, url, env) {
     "UPDATE movies SET title=?1, tags=?2, description=?3, poster_key=?4, apps=?5 WHERE id=?6 RETURNING *"
   ).bind(next.title, next.tags, next.description, next.poster_key, next.apps, id).first();
 
+  if (form.has("apps")) {   // gỡ app khỏi phim => bỏ luôn thứ hạng ở app đó
+    await env.DB.prepare(
+      "DELETE FROM app_rank WHERE movie_id = ?1 AND app NOT IN (SELECT value FROM json_each(?2))"
+    ).bind(id, next.apps).run();
+  }
   if (poster && movie.poster_key) await env.BUCKET.delete(movie.poster_key);
   return json({ movie: movieDto(row, mediaBase(url, env)) });
 }
@@ -382,6 +410,7 @@ async function deleteMovie(id, env) {
   for (const e of results) keys.push(e.video_key, ...subtitleKeys(e.subtitles));
 
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM app_rank WHERE movie_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM episodes WHERE movie_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM movies WHERE id = ?1").bind(id),
   ]);
@@ -554,9 +583,13 @@ async function changeApps(env, movieIds, add, remove) {
       `UPDATE movies SET apps = (SELECT json_group_array(value) FROM
          (SELECT value FROM json_each(movies.apps) UNION SELECT ?1 ORDER BY value))
         WHERE id IN (SELECT value FROM json_each(?2))`).bind(code, ids)),
-    ...remove.map((code) => env.DB.prepare(
-      `UPDATE movies SET apps = (SELECT json_group_array(value) FROM json_each(movies.apps) WHERE value <> ?1)
-        WHERE id IN (SELECT value FROM json_each(?2))`).bind(code, ids)),
+    ...remove.flatMap((code) => [
+      env.DB.prepare(
+        `UPDATE movies SET apps = (SELECT json_group_array(value) FROM json_each(movies.apps) WHERE value <> ?1)
+          WHERE id IN (SELECT value FROM json_each(?2))`).bind(code, ids),
+      env.DB.prepare(
+        "DELETE FROM app_rank WHERE app = ?1 AND movie_id IN (SELECT value FROM json_each(?2))").bind(code, ids),
+    ]),
   ];
   if (statements.length) await env.DB.batch(statements);
 }
@@ -588,9 +621,34 @@ async function deleteApp(code, env) {
     env.DB.prepare(
       `UPDATE movies SET apps = (SELECT json_group_array(value) FROM json_each(movies.apps) WHERE value <> ?1)
         WHERE EXISTS (SELECT 1 FROM json_each(movies.apps) WHERE value = ?1)`).bind(code),
+    env.DB.prepare("DELETE FROM app_rank WHERE app = ?1").bind(code),
     env.DB.prepare("DELETE FROM apps WHERE code = ?1").bind(code),
   ]);
   return json({ deleted: true });
+}
+
+/** Đặt thứ hạng trending của 1 phim trong 1 app. rank trống = bỏ xếp hạng. Phim phải đã gán cho app. */
+async function setRank(code, request, env) {
+  const form = await request.formData();
+  const id = Number(form.get("movie_id"));
+  const raw = str(form.get("rank"));
+  const app = await env.DB.prepare("SELECT code FROM apps WHERE code = ?1").bind(code).first();
+  if (!app) throw new HttpError(404, "App not found");
+  const movie = Number.isInteger(id) && id > 0
+    ? await env.DB.prepare("SELECT id, apps FROM movies WHERE id = ?1").bind(id).first() : null;
+  if (!movie) throw new HttpError(404, "Movie not found");
+  if (!parseTags(movie.apps).includes(code)) throw new HttpError(400, `Phim chưa được gán cho app "${code}"`);
+
+  if (raw === null) {
+    await env.DB.prepare("DELETE FROM app_rank WHERE app = ?1 AND movie_id = ?2").bind(code, id).run();
+    return json({ movie_id: id, app: code, index_sort: null });
+  }
+  const rank = Number(raw);
+  if (!Number.isInteger(rank) || rank < 1 || rank > 100000) throw new HttpError(400, "Thứ hạng phải là số nguyên từ 1 trở lên");
+  await env.DB.prepare(
+    "INSERT INTO app_rank (app, movie_id, rank) VALUES (?1, ?2, ?3) ON CONFLICT (app, movie_id) DO UPDATE SET rank = excluded.rank"
+  ).bind(code, id, rank).run();
+  return json({ movie_id: id, app: code, index_sort: rank });
 }
 
 async function assignApps(request, env) {
@@ -997,6 +1055,7 @@ function movieDto(r, base, admin = false) {
     poster: keyToUrl(r.poster_key, base),
     episode_count: r.episode_count ?? undefined,
     created_at: r.created_at,
+    ...(r.index_sort !== undefined ? { index_sort: r.index_sort } : {}),   // thứ hạng trending trong app đang gọi
   };
 }
 

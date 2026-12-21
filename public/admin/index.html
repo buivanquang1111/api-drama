@@ -49,6 +49,8 @@
   .sub { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin:2px 4px 0 0; border-radius:10px; background:var(--line); font-size:11px; white-space:nowrap; }
   .sub.new { background:color-mix(in srgb, var(--accent) 25%, transparent); }
   .sub button { padding:0 3px; border:0; background:transparent; color:var(--danger); font-size:11px; line-height:1; }
+  .movie input.rank { width:64px; min-width:0; flex:none; margin:0 0 0 auto; padding:6px 4px; text-align:center; }
+  .movie > div:not(.ph) { min-width:0; }
   .app { display:inline-block; padding:1px 7px; margin:3px 4px 0 0; border-radius:4px; font-size:11px; border:1px solid var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); }
   .app.none { background:transparent; border-color:var(--danger); color:var(--danger); }
   .apps-pick { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin-top:8px; }
@@ -109,6 +111,7 @@
     <div class="card">
       <div class="row" style="justify-content:space-between"><h2 style="margin:0">Danh sách phim</h2><button id="reload" class="small">Tải lại</button></div>
       <div class="row" style="margin-top:8px"><span class="muted">Lọc theo app</span><select id="appFilter"></select></div>
+      <div id="rankHint" class="muted hidden" style="margin-top:6px">Nhập thứ hạng trending cho từng phim (1 = đầu tiên). Để trống = chưa xếp, nằm sau các phim đã xếp. App hiện thay đổi sau tối đa 5 phút.</div>
       <div id="bulkBar" class="row hidden" style="margin-top:8px">
         <b id="bulkCount"></b><select id="bulkApp"></select>
         <button id="bulkAdd" class="small primary" type="button">Gán</button>
@@ -457,6 +460,8 @@ async function loadMovies() {
   let data;
   try { data = await authGet("/api/movies?limit=100" + (filter && filter !== "-" ? "&app=" + encodeURIComponent(filter) : "")); }
   catch (e) { $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
+  const rankApp = filter && filter !== "-" ? filter : null;   // đang xem 1 app => cho nhập thứ hạng
+  $("#rankHint").classList.toggle("hidden", !rankApp);
   const shown = (data.movies || []).filter((m) => filter !== "-" || !(m.apps || []).length);
   const badges = (m) => (m.apps || []).map((c) => `<span class="app">${esc(c)}</span>`).join("") || `<span class="app none">Chưa gán app · đang ẩn</span>`;
   $("#movies").innerHTML = shown.map((m) => `
@@ -464,10 +469,20 @@ async function loadMovies() {
       <input type="checkbox" data-sel="${m.id}" ${selected.has(m.id) ? "checked" : ""}>
       ${m.poster ? `<img src="${esc(m.poster)}" loading="lazy" alt="">` : `<div class="ph"></div>`}
       <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source === "boylove" ? ` · Boy Love #${m.source_id}` : ""}</div>${tagHtml(m.tags)}<div>${badges(m)}</div></div>
+      ${rankApp ? `<input type="number" min="1" step="1" class="rank" data-rank="${m.id}" value="${m.index_sort ?? ""}" placeholder="Top" title="Thứ hạng trending trong ${esc(rankApp)}">` : ""}
     </div>`).join("") || `<div class="muted">Không có phim nào.</div>`;
   document.querySelectorAll("[data-sel]").forEach((cb) => {
     cb.onclick = (ev) => ev.stopPropagation();   // tick không mở phim
     cb.onchange = () => { selected[cb.checked ? "add" : "delete"](Number(cb.dataset.sel)); renderBulk(); };
+  });
+  document.querySelectorAll("[data-rank]").forEach((inp) => {
+    inp.onclick = (ev) => ev.stopPropagation();   // nhập số không mở phim
+    inp.onchange = async () => {
+      const fd = new FormData();
+      fd.append("movie_id", inp.dataset.rank); fd.append("rank", inp.value);
+      try { await upload("POST", `/api/admin/apps/${encodeURIComponent(rankApp)}/rank`, fd); await loadMovies(); }
+      catch (e) { alert(e.message); }
+    };
   });
   document.querySelectorAll(".movie").forEach((el) => el.onclick = () => openMovie(Number(el.dataset.id)));
 }
