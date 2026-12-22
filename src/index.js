@@ -18,6 +18,7 @@
  *   POST   /api/admin/apps                         thêm app (multipart: code, name)
  *   DELETE /api/admin/apps/:code                   xoá app (gỡ mã app khỏi mọi phim)
  *   POST   /api/admin/movies/apps                  gán/gỡ hàng loạt (multipart: movie_ids, add | remove)
+ *   POST   /api/admin/movies/horizontal            đánh dấu phim ngang/dọc hàng loạt (multipart: movie_ids, is_horizontal = 1 | 0)
  *   POST   /api/admin/apps/:code/rank              thứ hạng trending của 1 phim trong app (multipart: movie_id, rank; rank trống = bỏ xếp)
  *
  * Danh sách phim (index, list) trả theo thứ hạng trending của app (số nhỏ trước, JSON có index_sort),
@@ -137,6 +138,7 @@ async function route(request, env, ctx) {
     }
     if (method === "DELETE" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)$/))) return deleteApp(m[1], env);
     if (method === "POST" && path === "/api/admin/movies/apps") return assignApps(request, env);
+    if (method === "POST" && path === "/api/admin/movies/horizontal") return setHorizontal(request, env);
     if (method === "POST" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)\/rank$/))) return setRank(m[1], request, env);
     if (method === "POST" && (m = path.match(/^\/api\/admin\/import\/boylove\/(\d+)$/))) {
       return importFromBoyLove(Number(m[1]), request, env);
@@ -232,7 +234,7 @@ async function getMovie(id, url, env, admin = false) {
 async function movieIndex(url, env, admin = false) {
   const app = await requestApp(url, env, admin);
   const query = env.DB.prepare(
-    `SELECT m.id, m.title, m.tags, m.description, m.poster_key, m.episode_count,
+    `SELECT m.id, m.title, m.tags, m.description, m.poster_key, m.episode_count, m.is_horizontal,
             e.id AS ep_id, e.ep_number, e.video_key, e.duration${app ? ", rk.rank AS index_sort" : ""}
        FROM movies m
        ${app ? "LEFT JOIN app_rank rk ON rk.movie_id = m.id AND rk.app = ?1" : ""}
@@ -254,6 +256,7 @@ async function movieIndex(url, env, admin = false) {
       description: r.description,
       poster: keyToUrl(r.poster_key, base),
       episode_count: r.episode_count,
+      is_horizontal: !!r.is_horizontal,
       ...(app ? { index_sort: r.index_sort ?? null } : {}),
       first_episode: r.ep_id
         ? {
@@ -280,7 +283,7 @@ async function searchMovies(url, env, admin = false) {
   const words = q.split(" ");
 
   const { results } = await env.DB.prepare(
-    "SELECT id, title, tags, description, poster_key, episode_count, created_at, apps FROM movies"
+    "SELECT id, title, tags, description, poster_key, episode_count, is_horizontal, created_at, apps FROM movies"
   ).all();
 
   const scored = [];
@@ -659,9 +662,20 @@ async function setRank(code, request, env) {
   return json({ movie_id: id, app: code, index_sort: rank });
 }
 
+const readIds = (v) => String(v || "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+
+async function setHorizontal(request, env) {
+  const form = await request.formData();
+  const ids = readIds(form.get("movie_ids")), value = str(form.get("is_horizontal"));
+  if (!ids.length || !["0", "1"].includes(value)) throw new HttpError(400, "Cần movie_ids và is_horizontal = 1 hoặc 0");
+  await env.DB.prepare("UPDATE movies SET is_horizontal = ?1 WHERE id IN (SELECT value FROM json_each(?2))")
+    .bind(Number(value), JSON.stringify(ids)).run();
+  return json({ updated: ids.length });
+}
+
 async function assignApps(request, env) {
   const form = await request.formData();
-  const ids = String(form.get("movie_ids") || "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const ids = readIds(form.get("movie_ids"));
   const add = await readApps(env, form.get("add"));
   const remove = await readApps(env, form.get("remove"));
   if (!ids.length || (!add.length && !remove.length)) throw new HttpError(400, "Cần movie_ids và add hoặc remove");
@@ -1165,6 +1179,7 @@ function movieDto(r, base, admin = false) {
     description: r.description,
     poster: keyToUrl(r.poster_key, base),
     episode_count: r.episode_count ?? undefined,
+    is_horizontal: !!r.is_horizontal,   // true = phim ngang, false = phim dọc
     created_at: r.created_at,
     ...(r.index_sort !== undefined ? { index_sort: r.index_sort } : {}),   // thứ hạng trending trong app đang gọi
   };

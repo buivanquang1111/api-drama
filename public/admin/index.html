@@ -49,6 +49,9 @@
   .sub { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin:2px 4px 0 0; border-radius:10px; background:var(--line); font-size:11px; white-space:nowrap; }
   .sub.new { background:color-mix(in srgb, var(--accent) 25%, transparent); }
   .sub button { padding:0 3px; border:0; background:transparent; color:var(--danger); font-size:11px; line-height:1; }
+  #movieSearch { width:100%; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); font:inherit; }
+  #movies { max-height:min(640px, 70vh); overflow-y:auto; overscroll-behavior:contain; }
+  .movie .name { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .movie input.rank { width:64px; min-width:0; flex:none; margin:0 0 0 auto; padding:6px 4px; text-align:center; }
   .movie > div:not(.ph) { min-width:0; }
   .app { display:inline-block; padding:1px 7px; margin:3px 4px 0 0; border-radius:4px; font-size:11px; border:1px solid var(--accent); background:color-mix(in srgb, var(--accent) 18%, transparent); }
@@ -111,11 +114,15 @@
     <div class="card">
       <div class="row" style="justify-content:space-between"><h2 style="margin:0">Danh sách phim</h2><button id="reload" class="small">Tải lại</button></div>
       <div class="row" style="margin-top:8px"><span class="muted">Lọc theo app</span><select id="appFilter"></select></div>
+      <input id="movieSearch" type="search" placeholder="Tìm theo tên, tag, id" aria-label="Tìm phim" autocomplete="off">
+      <div id="movieCount" class="muted" style="margin-top:6px"></div>
       <div id="rankHint" class="muted hidden" style="margin-top:6px">Nhập thứ hạng trending cho từng phim (1 = đầu tiên). Để trống = chưa xếp, nằm sau các phim đã xếp. App hiện thay đổi sau tối đa 5 phút.</div>
       <div id="bulkBar" class="row hidden" style="margin-top:8px">
         <b id="bulkCount"></b><select id="bulkApp"></select>
         <button id="bulkAdd" class="small primary" type="button">Gán</button>
         <button id="bulkRemove" class="small" type="button">Gỡ</button>
+        <button id="bulkHorizontal" class="small" type="button">Đặt ngang</button>
+        <button id="bulkVertical" class="small" type="button">Đặt dọc</button>
         <button id="bulkClear" class="small" type="button">Bỏ chọn</button>
       </div>
       <div id="movies" style="margin-top:8px"></div>
@@ -198,6 +205,10 @@
           <b>Hiển thị trên app</b>
           <div class="apps-pick" data-pick="detail"></div>
           <div class="row" style="margin-top:8px"><button id="dAppsSave" class="small primary" type="button">Lưu</button><span id="dAppsMsg" class="muted"></span></div>
+        </div>
+        <div style="margin-top:12px">
+          <label class="inline"><input id="dHorizontal" type="checkbox"> <b>Phim ngang</b></label>
+          <span id="dHorizontalMsg" class="muted">Không tick = phim dọc</span>
         </div>
         <form id="movieEdit" class="hidden" style="margin-top:10px">
           <div class="row">
@@ -436,6 +447,27 @@ for (const [button, field] of [["#bulkAdd", "add"], ["#bulkRemove", "remove"]]) 
     catch (e) { alert(e.message); }
   };
 }
+function setHorizontal(ids, on) {
+  const fd = new FormData();
+  fd.append("movie_ids", ids.join(",")); fd.append("is_horizontal", on ? "1" : "0");
+  return upload("POST", "/api/admin/movies/horizontal", fd);
+}
+for (const [button, on] of [["#bulkHorizontal", true], ["#bulkVertical", false]]) {
+  $(button).onclick = async () => {
+    try { await setHorizontal([...selected], on); selected.clear(); if (current) await openMovie(current); else await loadMovies(); }
+    catch (e) { alert(e.message); }
+  };
+}
+$("#dHorizontal").onchange = async (ev) => {   // tick là lưu luôn
+  const box = ev.target, id = current, on = box.checked;
+  box.disabled = true;
+  try {
+    await setHorizontal([id], on);
+    if (current === id) { currentMovie.is_horizontal = on; $("#dHorizontalMsg").textContent = `✓ Đã lưu: phim ${on ? "ngang" : "dọc"}, app cập nhật sau tối đa 5 phút`; }
+    loadMovies();
+  } catch (e) { if (current === id) box.checked = !on; alert(e.message); }
+  box.disabled = false;
+};
 $("#bulkClear").onclick = () => { selected.clear(); loadMovies(); };
 $("#appFilter").onchange = () => { selected.clear(); loadMovies(); };
 
@@ -457,6 +489,8 @@ function tagHtml(tags) {
 /** "Boy Love #54", "dramawave #lLWS..." hoặc "" nếu là phim của server này. */
 const sourceText = (m) => m.source ? `${m.source === "boylove" ? "Boy Love" : m.source} #${m.source_id}` : "";
 
+let listData = null;   // { movies, filter } đã tải, tìm kiếm lọc ngay trên máy
+
 async function loadMovies() {
   renderBulk();
   const filter = $("#appFilter").value;
@@ -470,16 +504,33 @@ async function loadMovies() {
       data.movies.push(...next);
     }
   }
-  catch (e) { $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
+  catch (e) { listData = null; $("#movieCount").textContent = ""; $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
+  listData = { movies: data.movies || [], filter };
+  renderMovies();
+}
+
+function renderMovies() {
+  if (!listData) return;
+  const { movies, filter } = listData;
   const rankApp = filter && filter !== "-" ? filter : null;   // đang xem 1 app => cho nhập thứ hạng
   $("#rankHint").classList.toggle("hidden", !rankApp);
-  const shown = (data.movies || []).filter((m) => filter !== "-" || !(m.apps || []).length);
+  const inFilter = movies.filter((m) => filter !== "-" || !(m.apps || []).length);
+  // mọi từ đều phải có trong tên / tag (không phân biệt dấu, hoa thường), hoặc đúng bằng id / mã phim bên nguồn
+  const words = plain($("#movieSearch").value).split(/\s+/).filter(Boolean);
+  const shown = inFilter.filter((m) => {
+    const hay = plain([m.title, ...(m.tags || [])].join(" "));
+    const ids = [m.id, m.source_id].filter(Boolean).map((x) => plain(x));
+    return words.every((w) => hay.includes(w) || ids.includes(w.replace(/^#/, "")));
+  });
+  $("#movieCount").textContent = words.length ? `Tìm thấy ${shown.length} / ${inFilter.length} phim` : `${inFilter.length} phim`;
+  // danh sách không hiện tag và mã phim nguồn cho gọn (có ở trang chi tiết, vẫn tìm được)
+  const listSource = (m) => m.source === "boylove" ? sourceText(m) : m.source;
   const badges = (m) => (m.apps || []).map((c) => `<span class="app">${esc(c)}</span>`).join("") || `<span class="app none">Chưa gán app · đang ẩn</span>`;
   $("#movies").innerHTML = shown.map((m) => `
     <div class="movie ${current === m.id ? "active" : ""}" data-id="${m.id}">
       <input type="checkbox" data-sel="${m.id}" ${selected.has(m.id) ? "checked" : ""}>
       ${m.poster ? `<img src="${esc(m.poster)}" loading="lazy" alt="">` : `<div class="ph"></div>`}
-      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source ? " · " + esc(sourceText(m)) : ""}</div>${tagHtml(m.tags)}<div>${badges(m)}</div></div>
+      <div><div class="name" title="${esc(m.title)}">${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source ? " · " + esc(listSource(m)) : ""}</div><div>${m.is_horizontal ? `<span class="app">Ngang</span>` : ""}${badges(m)}</div></div>
       ${rankApp ? `<input type="number" min="1" step="1" class="rank" data-rank="${m.id}" value="${m.index_sort ?? ""}" placeholder="Top" title="Thứ hạng trending trong ${esc(rankApp)}">` : ""}
     </div>`).join("") || `<div class="muted">Không có phim nào.</div>`;
   document.querySelectorAll("[data-sel]").forEach((cb) => {
@@ -497,6 +548,7 @@ async function loadMovies() {
   });
   document.querySelectorAll(".movie").forEach((el) => el.onclick = () => openMovie(Number(el.dataset.id)));
 }
+$("#movieSearch").oninput = () => { $("#movies").scrollTop = 0; renderMovies(); };
 $("#reload").onclick = () => loadApps().then(loadMovies);
 
 // "Xem JSON": link thường không gửi được token => tải kèm token rồi mở bản JSON trong tab mới
@@ -519,6 +571,8 @@ async function openMovie(id) {
   currentEps = data.episodes;
   renderPick("detail", currentMovie.apps || []);
   $("#dAppsMsg").textContent = "";
+  $("#dHorizontal").checked = !!currentMovie.is_horizontal;
+  $("#dHorizontalMsg").textContent = "Không tick = phim dọc";
   $("#empty").classList.add("hidden");
   $("#detail").classList.remove("hidden");
   $("#movieEdit").classList.add("hidden");

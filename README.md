@@ -63,6 +63,11 @@ python3 scripts/import_source.py --source scripts/sources/dramawave.json \
   Mỗi phim có `index_sort` (số hoặc `null`). `/api/search` vẫn theo độ khớp, đồng hạng thì theo thứ hạng.
 - Gỡ phim khỏi app hoặc xoá app thì thứ hạng cũng bị xoá. Đồng bộ phim từ Boy Love không đụng tới thứ hạng.
 
+## Phim ngang / phim dọc
+- Mỗi phim có `is_horizontal` (`true` = ngang, `false` = dọc) trong mọi API trả phim. Mặc định mọi phim là dọc, dùng chung cho mọi app.
+- Trang admin: mở phim, tick "Phim ngang" (lưu ngay). Nhiều phim: tick trong danh sách rồi bấm "Đặt ngang" / "Đặt dọc".
+- Chạy lại script nhập phim hoặc đồng bộ Boy Love không làm đổi lựa chọn này.
+
 ## API cho app
 Giống Boy Love: `/api/movies`, `/api/movies/index`, `/api/search`, `/api/movies/:id`, `/api/episodes/:id`,
 gọi qua `/x/<token>` + header `X-Auth` (gọi thẳng `/api/...` bị 403).
