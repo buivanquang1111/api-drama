@@ -38,6 +38,18 @@ Boy Love thêm/sửa tập hoặc phụ đề → bấm "Đồng bộ từ Boy L
 - **Lưu ý:** Boy Love xoá hoặc thay file (kể cả xoá phim) thì link cũ ở đây hỏng cho tới khi đồng bộ lại.
   Xoá hẳn phim bên đó thì không đồng bộ lại được.
 
+## Nhập phim từ API JSON ngoài
+Chỉ lưu dữ liệu vào D1. Ảnh, video, phụ đề giữ nguyên link của nguồn, không có file nào lên R2.
+```bash
+python3 scripts/import_source.py --source scripts/sources/dramawave.json --dry-run --limit 3
+python3 scripts/import_source.py --source scripts/sources/dramawave.json \
+  --api https://apidrama.amzshortdrama.lol --token <ADMIN_TOKEN> --apps asa453 --langs vi,en
+```
+- Đổi link hoặc thêm nguồn khác: sửa/copy file trong `scripts/sources/`. Cách viết ánh xạ ghi ở đầu `import_source.py`.
+- Chạy lại thì chỉ làm phim còn thiếu hoặc có tập mới. `--refresh` để cập nhật link của cả phim đã đủ tập.
+- Nguồn đổi hoặc chặn link thì ảnh/video/phụ đề của phim đó hỏng cho tới khi chạy lại với `--refresh`.
+- Video của nguồn có thể là HLS (`.m3u8`), app cần `media3-exoplayer-hls`.
+
 ## Chọn phim theo app
 - Trang admin → "Danh sách app": tạo mã app (vd `app1`), rồi tick app cho từng phim hoặc chọn nhiều phim để gán.
 - Mọi API public bắt buộc có `?app=<mã>` nằm trong phần mã hoá, vd `/api/movies/index?app=app1`.

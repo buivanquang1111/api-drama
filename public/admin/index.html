@@ -454,11 +454,22 @@ function tagHtml(tags) {
   return (tags || []).length ? `<div>${tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : "";
 }
 
+/** "Boy Love #54", "dramawave #lLWS..." hoặc "" nếu là phim của server này. */
+const sourceText = (m) => m.source ? `${m.source === "boylove" ? "Boy Love" : m.source} #${m.source_id}` : "";
+
 async function loadMovies() {
   renderBulk();
   const filter = $("#appFilter").value;
   let data;
-  try { data = await authGet("/api/movies?limit=100" + (filter && filter !== "-" ? "&app=" + encodeURIComponent(filter) : "")); }
+  try {   // API trả tối đa 100 phim / trang => tải hết các trang
+    const q = "/api/movies?limit=100" + (filter && filter !== "-" ? "&app=" + encodeURIComponent(filter) : "");
+    data = await authGet(q);
+    for (let page = 2; data.movies.length < data.total; page++) {
+      const next = (await authGet(q + "&page=" + page)).movies;
+      if (!next.length) break;
+      data.movies.push(...next);
+    }
+  }
   catch (e) { $("#movies").innerHTML = `<div class="muted">Không tải được danh sách (${esc(e.message)}). Đăng nhập bằng ADMIN_TOKEN rồi bấm Tải lại.</div>`; return; }
   const rankApp = filter && filter !== "-" ? filter : null;   // đang xem 1 app => cho nhập thứ hạng
   $("#rankHint").classList.toggle("hidden", !rankApp);
@@ -468,7 +479,7 @@ async function loadMovies() {
     <div class="movie ${current === m.id ? "active" : ""}" data-id="${m.id}">
       <input type="checkbox" data-sel="${m.id}" ${selected.has(m.id) ? "checked" : ""}>
       ${m.poster ? `<img src="${esc(m.poster)}" loading="lazy" alt="">` : `<div class="ph"></div>`}
-      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source === "boylove" ? ` · Boy Love #${m.source_id}` : ""}</div>${tagHtml(m.tags)}<div>${badges(m)}</div></div>
+      <div><div>${esc(m.title)}</div><div class="muted">#${m.id} · ${m.episode_count} tập${m.source ? " · " + esc(sourceText(m)) : ""}</div>${tagHtml(m.tags)}<div>${badges(m)}</div></div>
       ${rankApp ? `<input type="number" min="1" step="1" class="rank" data-rank="${m.id}" value="${m.index_sort ?? ""}" placeholder="Top" title="Thứ hạng trending trong ${esc(rankApp)}">` : ""}
     </div>`).join("") || `<div class="muted">Không có phim nào.</div>`;
   document.querySelectorAll("[data-sel]").forEach((cb) => {
@@ -515,7 +526,7 @@ async function openMovie(id) {
   const missing = currentEps.filter((e) => !e.video_url).length;
   $("#dTags").innerHTML = tagHtml(data.movie.tags);
   $("#dSync").classList.toggle("hidden", data.movie.source !== "boylove");
-  $("#dSub").textContent = [`${currentEps.length} tập`, data.movie.source === "boylove" ? `liên kết Boy Love #${data.movie.source_id}` : "", missing ? `${missing} tập chưa có video` : ""].filter(Boolean).join(" · ");
+  $("#dSub").textContent = [`${currentEps.length} tập`, data.movie.source ? `liên kết ${sourceText(data.movie)}` : "", missing ? `${missing} tập chưa có video` : ""].filter(Boolean).join(" · ");
   $("#dPoster").classList.toggle("hidden", !data.movie.poster);
   if (data.movie.poster) $("#dPoster").src = data.movie.poster;
   $("#dJson").href = "#";
@@ -558,8 +569,8 @@ $("#movieEdit").onsubmit = async (ev) => {
 
 $("#dDelete").onclick = async () => {
   if (!current) return;
-  const ask = currentMovie.source === "boylove"
-    ? "Xoá phim liên kết này? File bên Boy Love không bị xoá; chỉ xoá dữ liệu và file đã upload riêng ở server này."
+  const ask = currentMovie.source
+    ? "Xoá phim liên kết này? File bên nguồn không bị xoá; chỉ xoá dữ liệu và file đã upload riêng ở server này."
     : "Xoá phim này cùng TOÀN BỘ tập và file video?";
   if (!confirm(ask)) return;
   try {

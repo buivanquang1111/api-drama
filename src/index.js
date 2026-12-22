@@ -35,6 +35,8 @@
  *                                                   lang dạng vi-VN, en-US, th-TH... ; gửi srt và/hoặc vtt
  *   DELETE /api/admin/episodes/:id/subtitles/:lang xoá phụ đề 1 ngôn ngữ (+ file trên R2)
  *   POST   /api/admin/import/boylove/:id           nhập (hoặc đồng bộ lại) phim id bên Boy Love, không copy file
+ *   GET    /api/admin/import/source/:code          phim đã nhập từ nguồn JSON ngoài (ext_id, số tập)
+ *   POST   /api/admin/import/source/:code          ghi 1 phần phim từ nguồn ngoài (JSON, xem saveFromSource), dùng bởi scripts/import_source.py
  *
  * Bảo mật app (giống livescore) — app gửi qua Dio interceptor:
  *   GET /x/<token>                                  token = AES-GCM("<path thật>?<query>|<timestamp>"), base64url
@@ -46,9 +48,11 @@
  *   GET/HEAD /media/<key>                          phát file từ R2, hỗ trợ Range (tua video)
  */
 
-// Key bắt đầu bằng "bl:" = file thuộc bucket của Boy Love
+// Key bắt đầu bằng "bl:" = file thuộc bucket của Boy Love; key là link https:// = file của nguồn JSON ngoài.
+// Cả hai đều không nằm trên R2 của server này.
 const EXT_PREFIX = "bl:";
-const isExternal = (key) => String(key || "").startsWith(EXT_PREFIX);
+const isLink = (key) => /^https?:\/\//i.test(String(key || ""));
+const isExternal = (key) => String(key || "").startsWith(EXT_PREFIX) || isLink(key);
 const isOwn = (key) => !!key && !isExternal(key);
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
@@ -136,6 +140,10 @@ async function route(request, env, ctx) {
     if (method === "POST" && (m = path.match(/^\/api\/admin\/apps\/([a-z0-9_-]+)\/rank$/))) return setRank(m[1], request, env);
     if (method === "POST" && (m = path.match(/^\/api\/admin\/import\/boylove\/(\d+)$/))) {
       return importFromBoyLove(Number(m[1]), request, env);
+    }
+    if ((m = path.match(/^\/api\/admin\/import\/source\/([a-z0-9_-]+)$/))) {
+      if (method === "GET") return listFromSource(m[1], env);
+      if (method === "POST") return saveFromSource(m[1], request, env);
     }
     if ((m = path.match(/^\/api\/admin\/movies\/(\d+)$/))) {
       if (method === "PATCH") return updateMovie(Number(m[1]), request, url, env);
@@ -395,7 +403,7 @@ async function updateMovie(id, request, url, env) {
       "DELETE FROM app_rank WHERE movie_id = ?1 AND app NOT IN (SELECT value FROM json_each(?2))"
     ).bind(id, next.apps).run();
   }
-  if (poster && movie.poster_key) await env.BUCKET.delete(movie.poster_key);
+  if (poster) await deleteKeys(env, [movie.poster_key]);
   return json({ movie: movieDto(row, mediaBase(url, env)) });
 }
 
@@ -777,15 +785,7 @@ async function importFromBoyLove(sourceId, request, env) {
   if (apps.length) await changeApps(env, [movie.id], apps, []);
 
   await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO episodes (movie_id, ep_number, duration, video_key, subtitles)
-       SELECT ?1, json_extract(value,'$.ep_number'), json_extract(value,'$.duration'),
-              json_extract(value,'$.video_key'), json_extract(value,'$.subtitles')
-         FROM json_each(?2) WHERE true
-       ON CONFLICT (movie_id, ep_number) DO UPDATE SET
-         duration = excluded.duration, video_key = excluded.video_key,
-         subtitles = excluded.subtitles`
-    ).bind(movie.id, JSON.stringify(rows)),
+    upsertEpisodes(env, movie.id, rows),
     env.DB.prepare("DELETE FROM episodes WHERE id IN (SELECT value FROM json_each(?1))")
       .bind(JSON.stringify(removeIds)),
   ]);
@@ -799,6 +799,117 @@ async function importFromBoyLove(sourceId, request, env) {
     added: incoming.filter((e) => !byNumber.has(e.ep_number)).length,
     removed: removeIds.length,
   }, created ? 201 : 200);
+}
+
+// ---------------------------------------------------------------- admin: nhập phim từ nguồn JSON ngoài
+
+const SOURCE_CODE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function checkSource(code) {
+  if (!SOURCE_CODE.test(code) || code === "boylove") throw new HttpError(400, "Mã nguồn không hợp lệ");
+}
+
+/** episode_count chỉ được cập nhật khi ghi xong mọi tập => 0 nghĩa là phim đang nhập dở. */
+async function listFromSource(code, env) {
+  checkSource(code);
+  const { results } = await env.DB.prepare(
+    "SELECT id, ext_id, episode_count FROM movies WHERE source = ?1"
+  ).bind(code).all();
+  return json({ movies: results });
+}
+
+/** Link https hợp lệ, hoặc null nếu trống. Sai dạng => 400. */
+function readLink(v, field) {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v !== "string" || !isLink(v) || !URL.canParse(v) || v.length > 2000) {
+    throw new HttpError(400, `${field} phải là link http(s)`);
+  }
+  return v;
+}
+
+/**
+ * Ghi phim + 1 nhóm tập. Chỉ ghi D1, lưu nguyên link, không đụng R2.
+ * Body: { ext_id, movie: {title, description, tags[], poster}, done, apps,
+ *         episodes: [{ ep_number, duration, video, subtitles: [{language, display_name, type, srt, vtt}] }] }
+ * Phim nhiều tập gửi làm nhiều lần; lần cuối done = true thì mới cập nhật số tập và gán app.
+ * Nhập lại: giữ tên/tag/mô tả đã sửa ở đây và mọi file upload riêng ở đây. Tập nguồn không còn thì giữ nguyên, không xoá.
+ */
+async function saveFromSource(code, request, env) {
+  checkSource(code);
+  const body = await request.json().catch(() => null);
+  const extId = str(body?.ext_id), title = str(body?.movie?.title);
+  if (!extId || extId.length > 200 || !title || !Array.isArray(body.episodes)) {
+    throw new HttpError(400, "Cần ext_id, movie.title và episodes");
+  }
+
+  // kiểm tra hết trước khi ghi: sai thì dừng, không để dữ liệu dở dang
+  const apps = body.done ? await readApps(env, body.apps) : [];
+  const poster = readLink(body.movie.poster, "poster");
+  const tags = JSON.stringify(readTags(JSON.stringify(Array.isArray(body.movie.tags) ? body.movie.tags : [])));
+  const incoming = body.episodes.map((e) => {
+    if (!Number.isInteger(e?.ep_number) || e.ep_number < 1) throw new HttpError(400, "ep_number phải là số nguyên từ 1");
+    const subs = new Map();
+    for (const x of Array.isArray(e.subtitles) ? e.subtitles : []) {
+      const lang = normalizeLang(x?.language);
+      if (!lang || subs.has(lang)) continue;
+      const srt = readLink(x.srt, "srt"), vtt = readLink(x.vtt, "vtt");
+      if (srt || vtt) subs.set(lang, { lang, name: str(x.display_name) || langDisplayName(lang), type: normalizeSubType(x.type), srt, vtt });
+    }
+    const video = readLink(e.video, "video");
+    if (!video) throw new HttpError(400, `Tập ${e.ep_number} thiếu video`);
+    return { ep_number: e.ep_number, duration: Number.isInteger(e.duration) ? e.duration : null, video_key: video, subtitles: [...subs.values()] };
+  });
+
+  let movie = await env.DB.prepare("SELECT * FROM movies WHERE source = ?1 AND ext_id = ?2").bind(code, extId).first();
+  const created = !movie;
+  if (created) {
+    movie = await env.DB.prepare(
+      `INSERT INTO movies (title, tags, description, poster_key, source, ext_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING *`
+    ).bind(title, tags, str(body.movie.description), poster, code, extId).first();
+  } else if (poster && !isOwn(movie.poster_key) && movie.poster_key !== poster) {
+    await env.DB.prepare("UPDATE movies SET poster_key = ?1 WHERE id = ?2").bind(poster, movie.id).run();
+  }
+
+  const { results: current } = await env.DB.prepare(
+    `SELECT * FROM episodes WHERE movie_id = ?1 AND ep_number IN (SELECT value FROM json_each(?2))`
+  ).bind(movie.id, JSON.stringify(incoming.map((e) => e.ep_number))).all();
+  const byNumber = new Map(current.map((e) => [e.ep_number, e]));
+
+  const rows = [];
+  for (const e of incoming) {
+    const old = byNumber.get(e.ep_number);
+    const ownVideo = isOwn(old?.video_key);
+    const row = {
+      ep_number: e.ep_number,
+      duration: ownVideo ? old.duration : e.duration,
+      video_key: ownVideo ? old.video_key : e.video_key,
+      subtitles: JSON.stringify(mergeSubs(parseSubs(old?.subtitles), e.subtitles)),
+    };
+    // không đổi gì thì không ghi, đỡ tốn hạn mức ghi D1
+    if (old && old.duration === row.duration && old.video_key === row.video_key && old.subtitles === row.subtitles) continue;
+    rows.push(row);
+  }
+  if (rows.length) await upsertEpisodes(env, movie.id, rows).run();
+
+  if (body.done) {
+    await refreshEpisodeCount(env, movie.id);
+    if (apps.length) await changeApps(env, [movie.id], apps, []);
+  }
+  return json({ movie_id: movie.id, created, written: rows.length }, created ? 201 : 200);
+}
+
+/** Câu lệnh ghi nhiều tập 1 lần (json_each) => số câu lệnh D1 không phụ thuộc số tập. */
+function upsertEpisodes(env, movieId, rows) {
+  return env.DB.prepare(
+    `INSERT INTO episodes (movie_id, ep_number, duration, video_key, subtitles)
+     SELECT ?1, json_extract(value,'$.ep_number'), json_extract(value,'$.duration'),
+            json_extract(value,'$.video_key'), json_extract(value,'$.subtitles')
+       FROM json_each(?2) WHERE true
+     ON CONFLICT (movie_id, ep_number) DO UPDATE SET
+       duration = excluded.duration, video_key = excluded.video_key,
+       subtitles = excluded.subtitles`
+  ).bind(movieId, JSON.stringify(rows));
 }
 
 // ---------------------------------------------------------------- admin: phụ đề
@@ -1047,7 +1158,7 @@ function safeEqual(a, b) {
 function movieDto(r, base, admin = false) {
   return {
     ...(admin ? { apps: parseTags(r.apps) } : {}),
-    ...(admin && r.source ? { source: r.source, source_id: r.source_id } : {}),
+    ...(admin && r.source ? { source: r.source, source_id: r.source_id ?? r.ext_id } : {}),
     id: r.id,
     title: r.title,
     tags: parseTags(r.tags),
@@ -1128,6 +1239,7 @@ function mediaBase(url, env) {
 
 function keyToUrl(key, base) {
   if (!key) return null;
+  if (isLink(key)) return key;
   const root = isExternal(key) ? base.bl : base.own;
   if (!root) return null;
   const path = isExternal(key) ? key.slice(EXT_PREFIX.length) : key;
@@ -1150,7 +1262,7 @@ async function putFile(env, keyPrefix, file) {
   return key;
 }
 
-/** Chỉ xoá file của server này, bỏ qua file liên kết "bl:". */
+/** Chỉ xoá file của server này, bỏ qua file liên kết ("bl:" và link https://). */
 async function deleteKeys(env, keys) {
   const list = keys.filter(isOwn);
   if (list.length) await env.BUCKET.delete(list);

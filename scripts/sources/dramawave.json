@@ -1,0 +1,29 @@
+{
+  "code": "dramawave",
+  "list_url": "https://movie-api-backend-anld.vercel.app/api/movies.json",
+  "detail_url": "https://movie-api-backend-anld.vercel.app/api/details/{id}.json",
+  "list_path": "data",
+  "detail_path": "data",
+  "movie": {
+    "id": "id",
+    "title": "name",
+    "description": "description",
+    "tags": "tags",
+    "poster": "cover",
+    "episode_count": "episodeCount"
+  },
+  "episodes_path": "episodes",
+  "episode": {
+    "ep_number": "index",
+    "duration": "duration",
+    "video": ["videoUrl", "m3u8Url"]
+  },
+  "subtitles_path": "subtitleList",
+  "subtitle": {
+    "language": "language",
+    "display_name": "display_name",
+    "type": "type",
+    "srt": "subtitle",
+    "vtt": "vtt"
+  }
+}
